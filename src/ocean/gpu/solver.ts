@@ -7,6 +7,7 @@ import {
   OrthographicCamera,
   PlaneGeometry,
   RGBAFormat,
+  RedFormat,
   RawShaderMaterial,
   Scene,
   WebGLRenderTarget,
@@ -19,7 +20,7 @@ import type { GeoGrid, WaveSimulation, WaveSolverFactory } from '../../contracts
 import { EARTH_RADIUS_M, GRAVITY_M_S2 } from '../constants'
 import { createCpuWaveSolverFactory } from '../cpu/solver'
 import { cellIndexOf, prepareSolver, type SolverConfig, type SolverSetup } from '../grid'
-import { copyFragment, gatherFragment, massFragment, momentumFragment, vertexShader } from './shaders'
+import { copyFragment, gatherFragment, massFragment, momentumFragment, scaleFragment, vertexShader } from './shaders'
 
 /** Gathered steps kept on the GPU between drains; a full history is drained inside advanceTo. */
 const PROBE_ROWS = 64
@@ -36,6 +37,11 @@ export interface GpuWaveSimulation extends WaveSimulation {
   readonly etaTexture: Texture
   /** Same packed texture as etaTexture; max eta is in the g channel. */
   readonly maxEtaTexture: Texture
+  /**
+   * Per-cell factor (grid layout, row 0 = north) applied to eta and max eta of etaTexture / maxEtaTexture only; reads,
+   * samples and probes stay unscaled. Null removes it.
+   */
+  setDisplayScale(scale: Float32Array | null): void
   /** Cells whose eta is gathered on the GPU after every step; replaces earlier probes and clears the history. */
   setProbes(points: readonly GeoPoint[]): void
   /**
@@ -113,6 +119,7 @@ class GpuSimulation implements GpuWaveSimulation {
   private drained: Float32Array[] = []
   /** Readbacks in flight, oldest first; data stays null until the GPU fence signals. */
   private pending: { times: number[]; texW: number; data: Float32Array | null }[] = []
+  private display: { target: WebGLRenderTarget; scale: DataTexture; material: RawShaderMaterial } | null = null
 
   constructor(
     private readonly renderer: WebGLRenderer,
@@ -198,11 +205,33 @@ class GpuSimulation implements GpuWaveSimulation {
   }
 
   get etaTexture(): Texture {
-    return this.cell[this.cur].texture
+    return this.display ? this.display.target.texture : this.cell[this.cur].texture
   }
 
   get maxEtaTexture(): Texture {
-    return this.cell[this.cur].texture
+    return this.etaTexture
+  }
+
+  setDisplayScale(scale: Float32Array | null): void {
+    this.checkAlive()
+    this.disposeDisplay()
+    if (!scale) return
+    const { width: w, height: h } = this.s
+    if (scale.length !== w * h) throw new RangeError(`display scale has ${scale.length} cells, grid ${w * h}`)
+    const tex = new DataTexture(scale, w, h, RedFormat, FloatType)
+    tex.minFilter = NearestFilter
+    tex.magFilter = NearestFilter
+    tex.needsUpdate = true
+    const material = new RawShaderMaterial({
+      glslVersion: GLSL3,
+      vertexShader,
+      fragmentShader: scaleFragment,
+      uniforms: { uSource: { value: null }, uScale: { value: tex } },
+      depthTest: false,
+      depthWrite: false,
+    })
+    this.display = { target: floatTarget(w, h), scale: tex, material }
+    this.withRenderer(() => this.renderDisplay())
   }
 
   advanceTo(timeS: number): void {
@@ -217,6 +246,7 @@ class GpuSimulation implements GpuWaveSimulation {
         this.stepCount++
         if (this.gather) this.gatherRow()
       }
+      this.renderDisplay()
     })
   }
 
@@ -308,6 +338,7 @@ class GpuSimulation implements GpuWaveSimulation {
   dispose(): void {
     if (this.disposed) return
     this.disposeProbes()
+    this.disposeDisplay()
     this.disposed = true
     for (const t of [...this.cell, ...this.flux]) t.dispose()
     this.staticTex.dispose()
@@ -315,6 +346,20 @@ class GpuSimulation implements GpuWaveSimulation {
     this.mass.dispose()
     this.momentum.dispose()
     this.mesh.geometry.dispose()
+  }
+
+  private disposeDisplay(): void {
+    if (!this.display) return
+    this.display.target.dispose()
+    this.display.scale.dispose()
+    this.display.material.dispose()
+    this.display = null
+  }
+
+  private renderDisplay(): void {
+    if (!this.display) return
+    this.display.material.uniforms.uSource!.value = this.cell[this.cur].texture
+    this.pass(this.display.material, this.display.target)
   }
 
   private disposeProbes(): void {

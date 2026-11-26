@@ -4,6 +4,9 @@ import { EARTH_RADIUS_M } from './constants'
 import { cellAreaM2, greatCircleDistanceM, rowLatDeg } from './grid'
 
 const DEG = Math.PI / 180
+/** Default widening and filter of cavityInitialEta; src/ocean/dispersion.ts models the same source spectrum. */
+export const MIN_RADIUS_CELLS = 5
+export const SMOOTHING_PASSES = 4
 
 /**
  * Impact cavity after Ward & Asphaug (2000, Icarus 145, 64-78):
@@ -21,8 +24,8 @@ export function cavityInitialEta(
   grid: GeoGrid,
   source: TsunamiSource,
   wet: Uint8Array,
-  minRadiusCells = 5,
-  smoothingPasses = 4,
+  minRadiusCells = MIN_RADIUS_CELLS,
+  smoothingPasses = SMOOTHING_PASSES,
 ): Float64Array {
   const { width, height } = grid
   const eta = new Float64Array(width * height)

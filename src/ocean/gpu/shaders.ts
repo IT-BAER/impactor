@@ -59,6 +59,21 @@ void main() {
 }
 `
 
+// Display copy with the amplitude calibration: eta and max eta times the per-cell factor (r of uScale).
+export const scaleFragment = /* glsl */ `
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D uSource;
+uniform sampler2D uScale;
+out vec4 outColor;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec4 c = texelFetch(uSource, p, 0);
+  float s = texelFetch(uScale, p, 0).r;
+  outColor = vec4(c.r * s, c.g * s, c.b, c.a);
+}
+`
+
 export const massFragment = /* glsl */ `${common}
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);

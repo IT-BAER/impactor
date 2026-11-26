@@ -1,4 +1,4 @@
-import type { FloodJob, FloodResult, GeoGrid, GlobeApi } from '../contracts'
+import type { FloodJob, FloodResult, GeoGrid, GeoPoint, GlobeApi } from '../contracts'
 import type { ElevationService } from '../data/elevation'
 import type { GpuWaveSimulation } from '../ocean'
 import { floodSurfaceM, type FloodRunInput } from '../ocean/flood/job'
@@ -51,13 +51,18 @@ export interface FloodRun {
 export interface FloodWaveSource {
   readonly sim: GpuWaveSimulation
   readonly grid: GeoGrid
+  /** Amplitude calibration factor at a probe (src/app/tsunami.ts); null while it is computed. Absent = 1. */
+  amplitudeFactor?(point: GeoPoint): number | null
 }
 
 interface Candidate {
   box: FloodBox
   offset: number
   arrivalS: number | null
+  /** Largest calibrated eta over the box probes, set when the window has been recorded. */
   peakM: number
+  /** Calibration factor per box probe, fixed when the box is queued. */
+  factors: Float32Array | null
   state: 'recording' | 'queued' | 'running' | 'done' | 'skipped' | 'failed'
   series: { timesS: Float64Array; etaM: Float32Array } | null
   /** Copy of the fine elevation sent to the worker (its buffer is transferred). */
@@ -69,12 +74,14 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
   const boxes = floodBoxes(source.grid, coastal, MAX_CANDIDATES, MAX_PROBES_PER_BOX)
   let offset = 0
   const cands: Candidate[] = boxes.map((box) => {
-    const c: Candidate = { box, offset, arrivalS: null, peakM: 0, state: 'recording', series: null, bedM: null }
+    const c: Candidate = { box, offset, arrivalS: null, peakM: 0, factors: null, state: 'recording', series: null, bedM: null }
     offset += box.probes.length
     return c
   })
   const probes = boxes.flatMap((b) => b.probes)
   const p = probes.length
+  /** Running max of the uncalibrated eta per probe. */
+  const rawPeak = new Float32Array(p)
   let times: number[] = []
   let chunks: Float32Array[] = []
   let bound: GpuWaveSimulation | null = null
@@ -95,6 +102,7 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
       if (c.state !== 'recording') continue
       c.arrivalS = null
       c.peakM = 0
+      rawPeak.fill(0, c.offset, c.offset + c.box.probes.length)
     }
   }
 
@@ -113,7 +121,7 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
       for (let r = 0; r < timesS.length; r++) {
         for (let q = 0; q < c.box.probes.length; q++) {
           const v = etaM[r * p + c.offset + q]!
-          if (v > c.peakM) c.peakM = v
+          if (v > rawPeak[c.offset + q]!) rawPeak[c.offset + q] = v
           if (c.arrivalS === null && Math.abs(v) > ARRIVAL_M) c.arrivalS = timesS[r]!
         }
       }
@@ -131,7 +139,7 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
         const t = times[r]!
         if (t < startS - 60 || t > endS + 60) continue
         rows.push(t)
-        for (let q = 0; q < n; q++) vals.push(chunk[s * p + c.offset + q]!)
+        for (let q = 0; q < n; q++) vals.push(chunk[s * p + c.offset + q]! * c.factors![q]!)
       }
     }
     return { timesS: Float64Array.from(rows), etaM: Float32Array.from(vals) }
@@ -211,6 +219,12 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
       frames++
       for (const c of cands) {
         if (c.state !== 'recording' || c.arrivalS === null || sim.timeS < c.arrivalS + WINDOW_S) continue
+        const factors = c.box.probes.map((q) => (source.amplitudeFactor ? source.amplitudeFactor(q) : 1))
+        // Wait for the calibration; the raw history is kept meanwhile.
+        if (factors.some((f) => f === null)) continue
+        c.factors = Float32Array.from(factors as number[])
+        c.peakM = 0
+        for (let q = 0; q < c.box.probes.length; q++) c.peakM = Math.max(c.peakM, rawPeak[c.offset + q]! * c.factors[q]!)
         const waiting = cands.filter((q) => q.state === 'queued')
         const slot = c.peakM < MIN_OFFSHORE_M ? null : admitFlood(waiting.map((q) => q.box), started, c.box, MAX_FLOODS)
         if (!slot?.admitted) {
