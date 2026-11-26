@@ -44,9 +44,11 @@ describe('simulationWindowS', () => {
 })
 
 describe('framingView', () => {
-  it('looks across the path at half the burst height for an airburst', () => {
+  it('aims above a low airburst so the incoming trail is in frame', () => {
     const r = variant({ regime: 'airburst', crater: null, fireball: null, entry: { ...fixtureResult.entry, airburstAltitudeM: q(8000) } })
-    expect(framingView(r)).toEqual({ headingDeg: 0, pitchDeg: -15, targetHeightM: 4000 })
+    expect(framingView(r)).toEqual({ headingDeg: 0, pitchDeg: -15, targetHeightM: 15700 })
+      const high = variant({ regime: 'airburst', crater: null, fireball: null, entry: { ...fixtureResult.entry, airburstAltitudeM: q(40e3) } })
+      expect(framingView(high)!.targetHeightM).toBe(40e3)
   })
 
   it('has no side view at planet scale and steepens for regional events', () => {

@@ -1,4 +1,6 @@
-import { Mesh, NormalBlending, ShaderMaterial, SphereGeometry, Uniform } from 'three'
+import { Mesh, NormalBlending, ShaderMaterial, SphereGeometry, Uniform, type CubeTexture } from 'three'
+import { CIRRUS_TAU_SCALE, CloudMapBaker, LOW_TAU_SCALE, needsRebake, sunDeclinationDeg } from './cloudBake'
+import { createDetailNoiseTexture, DETAIL_PERIOD } from './cloudDetail'
 import { WGS84_A, WGS84_B } from './ellipsoid'
 import { brunetonDefines, brunetonHeader, resolveBruneton, type SharedTileUniforms } from './tileMaterial'
 
@@ -24,87 +26,107 @@ ${brunetonHeader}
 uniform vec3 sunDirection;
 uniform vec3 altitudeCorrection;
 uniform float uOpacity;
-uniform float uTime;
+uniform samplerCube uCloudMap;
+uniform highp sampler3D uDetail;
 varying vec3 vWorld;
 
-float hash13(vec3 p) {
-  p = fract(p * 0.1031);
-  p += dot(p, p.zyx + 31.32);
-  return fract((p.x + p.y) * p.z);
-}
-
-float noise3(vec3 p) {
-  vec3 i = floor(p);
-  vec3 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(
-    mix(mix(hash13(i), hash13(i + vec3(1, 0, 0)), f.x), mix(hash13(i + vec3(0, 1, 0)), hash13(i + vec3(1, 1, 0)), f.x), f.y),
-    mix(mix(hash13(i + vec3(0, 0, 1)), hash13(i + vec3(1, 0, 1)), f.x), mix(hash13(i + vec3(0, 1, 1)), hash13(i + vec3(1, 1, 1)), f.x), f.y),
-    f.z);
-}
-
-float fbm(vec3 p, int octaves) {
-  float sum = 0.0;
-  float amp = 0.5;
-  float norm = 0.0;
-  for (int i = 0; i < 6; ++i) {
-    if (i >= octaves) break;
-    sum += amp * noise3(p);
-    norm += amp;
-    p = p * 2.07 + vec3(17.1, 3.7, 9.3);
-    amp *= 0.5;
-  }
-  return sum / norm;
-}
-
-// Zonal cloud climatology: ITCZ, dry subtropics, mid-latitude storm tracks.
-float climatology(float sinLat) {
-  float lat = degrees(asin(sinLat));
-  float itcz = exp(-pow((lat - 6.0) / 7.0, 2.0));
-  float subtropics = exp(-pow((abs(lat) - 24.0) / 8.0, 2.0));
-  float storms = exp(-pow((abs(lat) - 55.0) / 12.0, 2.0));
-  return clamp(0.42 + 0.28 * itcz - 0.26 * subtropics + 0.3 * storms, 0.0, 1.0);
-}
-
-float cloudCover(vec3 dir) {
-  vec3 p = dir * 9.0 + vec3(uTime * 0.004, 0.0, uTime * 0.002);
-  vec3 warp = vec3(fbm(p * 0.6, 2), fbm(p * 0.6 + 5.2, 2), fbm(p * 0.6 + 9.7, 2));
-  float n = fbm(p + (warp - 0.5) * 2.4, 6);
-  float threshold = mix(0.66, 0.40, climatology(dir.z));
-  return smoothstep(threshold, threshold + 0.2, n);
+float hgPhase(float cosTheta, float g) {
+  float g2 = g * g;
+  return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * cosTheta, 1.5);
 }
 
 void main() {
   #include <logdepthbuf_fragment>
-  vec3 dir = normalize(vWorld);
-  float cover = cloudCover(dir);
-  float alpha = cover * uOpacity;
-  if (alpha < 0.02) discard;
+  vec3 up = normalize(vWorld);
+  vec4 map = texture(uCloudMap, up);
+  float tauL = -${LOW_TAU_SCALE.toFixed(1)} * log(max(1.0 - map.r, 1e-3));
+  float tauC = -${CIRRUS_TAU_SCALE.toFixed(1)} * log(max(1.0 - map.g, 1e-3));
+  if (tauL + tauC < 0.02) discard;
+
+  // Runtime detail below the map resolution; each octave fades out before it would alias.
+  float footKm = length(fwidth(vWorld)) * 1e-3;
+  float dn = 0.0;
+  float amp = 0.5;
+  float freq = 640.0;
+  for (int i = 0; i < 4; ++i) {
+    float w = 1.0 - smoothstep(0.15, 0.4, footKm * freq / 6371.0);
+    if (w <= 0.0) break;
+    float n = texture(uDetail, up * (freq / ${DETAIL_PERIOD.toFixed(1)}) + float(i) * 0.37).r * 2.0 - 1.0;
+    // Billow noise on the coarse octaves: rounded cells separated by creases.
+    dn += w * amp * (i < 2 ? 0.35 - abs(n) : 0.5 * n);
+    freq *= 2.1;
+    amp *= 0.5;
+  }
+  float lump = mix(0.8, 1.6, map.a);
+  tauL = max(0.0, tauL * exp(3.0 * lump * dn) + 3.0 * lump * min(dn, 0.0));
+
+  vec3 view = normalize(vWorld - cameraPosition);
+  float muV = max(abs(dot(up, view)), 0.08);
+  float cosSun = dot(sunDirection, view);
+  float hg = hgPhase(cosSun, 0.6);
+
+  // Cloud tops as a height field (km): screen-space surface gradient gives the bump normal.
+  float topH = 1.5 + 11.0 * map.b;
+  // Detail also lifts the tops, so saturated thick cloud still shows relief in the shading.
+  float topKm = topH * (1.0 - exp(-tauL / 12.0) + 0.25 * dn);
+  vec3 dpdx = dFdx(vWorld) * 1e-3;
+  vec3 dpdy = dFdy(vWorld) * 1e-3;
+  vec3 r1 = cross(dpdy, up);
+  vec3 r2 = cross(up, dpdx);
+  float det = dot(dpdx, r1);
+  vec3 grad = abs(det) > 1e-12 ? (dFdx(topKm) * r1 + dFdy(topKm) * r2) / det : vec3(0.0);
+  float gLen = length(grad);
+  if (gLen > 2.0) grad *= 2.0 / gLen;
+  vec3 N = normalize(up - grad);
 
   vec3 posKm = (vWorld + altitudeCorrection) * METER_TO_LENGTH_UNIT;
-  vec3 skyIrradiance;
-  // Wrapped normal: thick cloud tops scatter light past the geometric terminator.
-  vec3 N = normalize(dir + sunDirection * 0.25);
-  vec3 sunIrradiance = GetSunAndSkyIrradiance(posKm, N, sunDirection, skyIrradiance);
-  float thickness = smoothstep(0.0, 1.0, cover);
-  vec3 albedo = vec3(mix(0.62, 0.9, thickness));
-  vec3 radiance = albedo * RECIPROCAL_PI * (sunIrradiance + skyIrradiance);
-  gl_FragColor = vec4(radiance, alpha);
+  vec3 skyL;
+  // Lit at the cloud top, with a wrapped normal so thick tops catch light past the terminator.
+  vec3 sunL = GetSunAndSkyIrradiance(posKm + up * (topKm - 2.5), normalize(N + sunDirection * 0.15), sunDirection, skyL);
+  float tauS = tauL / sqrt(muV);
+  float reflL = 0.15 * tauS / (2.0 + 0.15 * tauS);
+  float alphaL = max(reflL, 1.0 - exp(-0.25 * tauL / muV));
+  float thinL = exp(-0.3 * tauL);
+  vec3 colL = (sunL * (1.0 + 0.15 * thinL * max(hg - 1.0, 0.0)) + skyL) * RECIPROCAL_PI * (0.9 * reflL + (alphaL - reflL) * 0.1);
+
+  vec3 skyC;
+  vec3 sunC = GetSunAndSkyIrradiance(posKm + up * 7.5, normalize(up + sunDirection * 0.1), sunDirection, skyC);
+  float tauCs = tauC / muV;
+  float reflC = 0.25 * tauCs / (2.0 + 0.25 * tauCs);
+  float alphaC = min(reflC * 1.1, 1.0);
+  vec3 colC = (sunC * (1.0 + 0.4 * max(hg - 1.0, 0.0)) + skyC) * RECIPROCAL_PI * reflC;
+
+  vec3 color = colC + (1.0 - alphaC) * colL;
+  float alpha = alphaC + (1.0 - alphaC) * alphaL;
+  if (alpha * uOpacity < 0.002) discard;
+  gl_FragColor = vec4(color, alpha) * uOpacity;
 }
 `)
 
-/** Cheap global cloud layer for orbital views: one transparent ellipsoid with procedural cover. */
+/** Global cloud layer for orbital views: one transparent ellipsoid over a baked procedural cloud map. */
 export function createCloudShell(shared: SharedTileUniforms): Mesh<SphereGeometry, ShaderMaterial> {
+  const baker = new CloudMapBaker()
   const material = new ShaderMaterial({
     name: 'GlobeCloudShell',
     vertexShader,
     fragmentShader,
-    uniforms: { ...shared, uOpacity: new Uniform(0), uTime: new Uniform(0) },
+    uniforms: {
+      ...shared,
+      uOpacity: new Uniform(0),
+      uTime: new Uniform(0),
+      uCloudMap: new Uniform<CubeTexture | null>(null),
+      uDetail: new Uniform(createDetailNoiseTexture()),
+    },
     defines: brunetonDefines(),
     transparent: true,
+    premultipliedAlpha: true,
     depthWrite: false,
     blending: NormalBlending,
     toneMapped: false,
+  })
+  material.addEventListener('dispose', () => {
+    baker.dispose()
+    material.uniforms.uDetail!.value.dispose()
   })
   const mesh = new Mesh(new SphereGeometry(1, 256, 128), material)
   // SphereGeometry has +Y as its pole; ECEF has +Z.
@@ -113,5 +135,16 @@ export function createCloudShell(shared: SharedTileUniforms): Mesh<SphereGeometr
   mesh.renderOrder = 10
   mesh.frustumCulled = false
   mesh.name = 'cloudShell'
+  let bakedDeclination: number | null = null
+  // Baked lazily while visible, so ground-level sessions never pay for it.
+  mesh.onBeforeRender = (renderer) => {
+    const declination = sunDeclinationDeg(shared.sunDirection.value)
+    if (!baker.baking && needsRebake(bakedDeclination, declination)) {
+      baker.start(declination)
+      bakedDeclination = declination
+    }
+    // The first map appears once complete; a seasonal rebake updates the live map strip by strip.
+    if (baker.baking && baker.advance(renderer)) material.uniforms.uCloudMap!.value = baker.texture
+  }
   return mesh
 }

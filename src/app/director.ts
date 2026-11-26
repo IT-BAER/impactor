@@ -47,7 +47,8 @@ export function framingView(result: ImpactResult): FramingView | undefined {
   const range = framingRangeM(result)
   const burst = result.entry.airburstAltitudeM?.value ?? 0
   const fireball = result.fireball?.radiusM.value ?? 0
-  const targetHeightM = result.regime === 'airburst' ? burst / 2 : Math.min(0.3 * fireball, 20e3)
+  // Low airbursts aim above the burst so the descending trail enters the frame before the flash.
+  const targetHeightM = result.regime === 'airburst' ? burst + 0.35 * Math.max(0, 30e3 - burst) : Math.min(0.3 * fireball, 20e3)
   // Shallow look for local events, steeper once the view covers a region.
   const pitchDeg = -(15 + 30 * smooth((range - 2e5) / 1.8e6))
   return { headingDeg: (result.scenario.entry.azimuthDeg + 90) % 360, pitchDeg, targetHeightM }
