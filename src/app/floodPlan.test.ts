@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { GeoGrid } from '../contracts'
 import type { City } from '../data/places'
 import { coastalProbes } from './coasts'
-import { FLOOD_CELL_DEG, FLOOD_CELLS, boxProbes, floodBoxes } from './floodPlan'
+import { FLOOD_CELL_DEG, FLOOD_CELLS, admitFlood, boxProbes, floodBoxes } from './floodPlan'
 
 // 0.1 deg grid over 30..40 N, 15..5 W: sea (-3000 m) west of 10 W, land east of it.
 function grid(): GeoGrid {
@@ -42,5 +42,18 @@ describe('flood boxes', () => {
       expect(b.probes.length).toBeLessThanOrEqual(16)
     }
     expect(floodBoxes(g, coastal, 2, 16)).toHaveLength(2)
+  })
+})
+
+describe('admitFlood', () => {
+  const box = (population: number) => ({ population })
+  it('admits while there is room, then replaces the least populous waiting box with a larger one', () => {
+    const queued = [box(5), box(1), box(3)]
+    expect(admitFlood(queued, 0, box(2), 4)).toEqual({ admitted: true, evicted: null })
+    // Full (1 started + 3 waiting): a larger late coast evicts the smallest waiting one.
+    expect(admitFlood(queued, 1, box(2), 4)).toEqual({ admitted: true, evicted: queued[1] })
+    // A smaller one is turned away; started boxes are never evicted.
+    expect(admitFlood(queued, 1, box(1), 4)).toEqual({ admitted: false, evicted: null })
+    expect(admitFlood([], 4, box(1e9), 4)).toEqual({ admitted: false, evicted: null })
   })
 })

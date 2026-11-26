@@ -404,7 +404,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
           const cities = await places.citiesWithin(src.center, Math.min(2.0e7, halfWidthM * 1.5), 4000).catch(() => [])
           if (gen !== launchGen) return
           coastProbes = coastalProbes(g, cities, COAST_ROWS)
-          flood = startFlood(globe, run, elevation, coastalProbes(g, cities, 200))
+          flood = startFlood(globe, run, elevation, coastalProbes(g, cities, 200), population)
           coastCellKm = ((g.northDeg - g.southDeg) / g.height) * 111.195
           coastTimer = COAST_SAMPLE_S
         })
@@ -576,7 +576,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
         if (st.done.length > floodShown) {
           floodShown = st.done.length
           const d = st.done[st.done.length - 1]!
-          line = `Flooded near ${d.job.label}: ${(d.result.floodedAreaM2 / 1e6).toFixed(0)} km², up to ${d.result.maxDepthM.toFixed(1)} m deep (low confidence)`
+          line = `Flooded near ${d.job.label}: ${(d.result.floodedAreaM2 / 1e6).toFixed(0)} km², up to ${d.result.maxDepthM.toFixed(1)} m deep${d.result.floodedPeople !== undefined ? `, ${Math.round(d.result.floodedPeople).toLocaleString('en-US')} people` : ''} (low confidence)`
         }
         if (line && line !== floodLine) showStatus(line, 8000)
         floodLine = line || floodLine

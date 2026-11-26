@@ -86,6 +86,25 @@ describe('population service', () => {
     await expect(svc.countInRing(PARIS, 2, 1)).rejects.toThrow(/outerM/)
   })
 
+  it('peopleGrid gives people per cell from the finest level, scaled by cell area', async () => {
+    const svc = createPopulationService(memoryFetchFile(files))
+    // Same lattice as l0: the city cell carries its count, its neighbours are empty.
+    const g = await svc.peopleGrid({ westDeg: 99.9, southDeg: -0.1, eastDeg: 100.2, northDeg: 0.2 }, 0.1)
+    expect(g.width).toBe(3)
+    expect(g.height).toBe(3)
+    expect(Math.abs(g.data[1 * 3 + 1]! / CITY.people - 1)).toBeLessThan(1e-3)
+    expect(g.data.reduce((s, v) => s + v, 0)).toBeCloseTo(g.data[4]!, 0)
+    // Half cells over uniform density hold a quarter of a full cell's people each (density x area).
+    const half = await svc.peopleGrid({ westDeg: 2.0, southDeg: 48.0, eastDeg: 2.1, northDeg: 48.1 }, 0.05)
+    const full = DENSITY_PER_M2 * cellAreaM2(48.0, 48.1, 0.1)
+    expect(half.data.reduce((s, v) => s + v, 0) / full).toBeCloseTo(1, 2)
+    expect(half.data[0]! / (full / 4)).toBeCloseTo(1, 2)
+    // Absent tiles are empty.
+    const sea = await svc.peopleGrid({ westDeg: -120, southDeg: -40, eastDeg: -119.9, northDeg: -39.9 }, 0.05)
+    expect(Array.from(sea.data)).toEqual([0, 0, 0, 0])
+    await expect(svc.peopleGrid({ westDeg: 1, southDeg: 0, eastDeg: 0, northDeg: 1 }, 0.1)).rejects.toThrow(RangeError)
+  })
+
   it('returns 0 for zero radius and empty areas', async () => {
     const svc = createPopulationService(memoryFetchFile(files))
     expect(await svc.countWithin(PARIS, 0)).toBe(0)

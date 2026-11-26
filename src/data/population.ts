@@ -1,6 +1,7 @@
 import type { GeoPoint } from '../contracts/common'
+import type { GeoGrid } from '../contracts/ocean'
 import { type GridFile, logUint16Table } from './format'
-import { capCellRange, forEachCellInCap, type GlobalGridSpec } from './geo'
+import { capCellRange, cellAreaM2, forEachCellInCap, type GlobalGridSpec } from './geo'
 import { type FetchFile, loadManifest, type TiledGridInfo } from './manifest'
 import { TileCache } from './tiles'
 
@@ -19,6 +20,11 @@ export interface PopulationService {
   /** People with innerM < distance <= outerM, as countWithin(outer) - countWithin(inner). */
   countInRing(center: GeoPoint, innerM: number, outerM: number): Promise<number>
   estimateWithin(center: GeoPoint, radiusM: number): Promise<PopulationEstimate>
+  /**
+   * People per cell of a grid over the bounds (row 0 = north, cell centres) from the finest level: each cell takes
+   * the density of the level cell under its centre times its own area (exact when the lattices coincide).
+   */
+  peopleGrid(bounds: { westDeg: number; southDeg: number; eastDeg: number; northDeg: number }, cellDeg: number): Promise<GeoGrid>
 }
 
 export interface PopulationServiceOptions {
@@ -131,8 +137,48 @@ export function createPopulationService(fetchFile: FetchFile, options: Populatio
     return best!
   }
 
+  const peopleGrid = async (bounds: { westDeg: number; southDeg: number; eastDeg: number; northDeg: number }, cellDeg: number): Promise<GeoGrid> => {
+    const { westDeg, southDeg, eastDeg, northDeg } = bounds
+    const ok = [westDeg, southDeg, eastDeg, northDeg, cellDeg].every(Number.isFinite)
+    if (!ok || eastDeg <= westDeg || northDeg <= southDeg || cellDeg <= 0 || southDeg < -90 || northDeg > 90 || eastDeg - westDeg > 360) {
+      throw new RangeError('peopleGrid: invalid bounds or cell size')
+    }
+    const width = Math.max(1, Math.round((eastDeg - westDeg) / cellDeg))
+    const height = Math.max(1, Math.round((northDeg - southDeg) / cellDeg))
+    if (width * height > 4096 * 4096) throw new RangeError(`peopleGrid: ${width}x${height} cells is too large`)
+    const all = await levels()
+    if (all.length === 0) throw new Error('population: manifest has no levels')
+    const { info, spec, tiles } = all[all.length - 1]!
+    const loaded = new Map<number, { codes: Uint16Array; table: Float32Array } | null>()
+    const data = new Float32Array(width * height)
+    for (let j = 0; j < height; j++) {
+      const north = northDeg - j * cellDeg
+      const lat = north - 0.5 * cellDeg
+      const r = Math.floor((spec.northDeg - lat) / spec.cellDeg)
+      if (r < 0 || r >= spec.height) continue
+      const srcNorth = spec.northDeg - r * spec.cellDeg
+      const scale = cellAreaM2(north - cellDeg, north, cellDeg) / cellAreaM2(srcNorth - spec.cellDeg, srcNorth, spec.cellDeg)
+      const ty = Math.floor(r / info.tileHeight)
+      for (let i = 0; i < width; i++) {
+        const lon = westDeg + (i + 0.5) * cellDeg
+        const c = ((Math.floor((lon - spec.westDeg) / spec.cellDeg) % spec.width) + spec.width) % spec.width
+        const tx = Math.floor(c / info.tileWidth)
+        const key = ty * 1e6 + tx
+        let tile = loaded.get(key)
+        if (tile === undefined) {
+          const f = await tiles.get(ty, tx)
+          tile = f ? { codes: f.codes, table: tableFor(f) } : null
+          loaded.set(key, tile)
+        }
+        if (tile) data[j * width + i] = tile.table[tile.codes[(r - ty * info.tileHeight) * info.tileWidth + (c - tx * info.tileWidth)]!]! * scale
+      }
+    }
+    return { width, height, westDeg, southDeg: northDeg - height * cellDeg, eastDeg: westDeg + width * cellDeg, northDeg, data }
+  }
+
   return {
     estimateWithin,
+    peopleGrid,
     countWithin: async (center, radiusM) => (await estimateWithin(center, radiusM)).count,
     countInRing: async (center, innerM, outerM) => {
       if (!(outerM >= innerM)) throw new Error('population: ring needs outerM >= innerM')

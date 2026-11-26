@@ -95,3 +95,14 @@ export function floodBoxes(grid: GeoGrid, coastal: CoastProbe[], maxBoxes: numbe
   }
   return boxes.sort((a, b) => b.population - a.population).slice(0, maxBoxes)
 }
+
+/**
+ * Bounded queue of at most max boxes (started + waiting), most populous kept: with room the item is admitted; when
+ * full it replaces the least populous waiting (not started) box if it is more populous, else it is turned away.
+ */
+export function admitFlood<T extends { population: number }>(waiting: readonly T[], started: number, item: T, max: number): { admitted: boolean; evicted: T | null } {
+  if (started + waiting.length < max) return { admitted: true, evicted: null }
+  let low: T | null = null
+  for (const w of waiting) if (!low || w.population < low.population) low = w
+  return low && item.population > low.population ? { admitted: true, evicted: low } : { admitted: false, evicted: null }
+}

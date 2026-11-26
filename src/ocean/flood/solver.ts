@@ -38,6 +38,11 @@ const ADVECTION_MIN_DEPTH_M = 0.05
 /** Numerical safeguard against thin-film blow-up at the front, not a physical limit (m/s). */
 const MAX_SPEED_M_S = 20
 const G = GRAVITY_M_S2
+/** Domain edge of an open boundary face. */
+export const OPEN_WEST = 0
+export const OPEN_EAST = 1
+export const OPEN_NORTH = 2
+export const OPEN_SOUTH = 3
 
 export class FloodSolver {
   readonly width: number
@@ -64,6 +69,10 @@ export class FloodSolver {
   private readonly dY: Float64Array
   private readonly limit: Float64Array
   private forced: Int32Array = new Int32Array(0)
+  private forcedSide: Int8Array = new Int8Array(0)
+  private forcedFace: Int32Array = new Int32Array(0)
+  private forcedCelerity = new Float64Array(0)
+  private forcedGain = new Float64Array(0)
   private forcing: ((tS: number, out: Float64Array) => void) | null = null
   private forcedLevel = new Float64Array(0)
 
@@ -117,9 +126,42 @@ export class FloodSolver {
     this.m.set(m)
   }
 
-  /** Cells whose water level is imposed every step (open sea boundary); level(t) fills one value per cell in order. */
-  setForcing(cells: Int32Array, level: (tS: number, out: Float64Array) => void): void {
+  /**
+   * Open sea boundary on the domain-edge faces sides[c] (OPEN_*) of cells[c]; level(t) fills the external sea level
+   * per face in order. Each face takes the Flather (1976) condition u_n = u_ext + sqrt(g/h) (eta_ext - eta) (inward
+   * normal; Flather 1976, Mem. Soc. R. Sci. Liege 6(10):141-164; characteristic form in Blayo & Debreu 2005, Ocean
+   * Modelling 9:231-252) with the external velocity of a progressive wave, u_ext = sqrt(g/h) eta_ext cos(theta), theta
+   * = angle between its travel direction and the inward normal: q = sqrt(g h) ((1 + cos theta) eta_ext - eta), h = still
+   * depth. cosIncidence[c] defaults to 1 (normal incidence). The incoming signal enters, outgoing waves leave.
+   */
+  setOpenBoundary(cells: Int32Array, sides: Int8Array, level: (tS: number, out: Float64Array) => void, cosIncidence?: Float64Array): void {
+    const w = this.width
+    const hh = this.height
+    if (sides.length !== cells.length || (cosIncidence && cosIncidence.length !== cells.length)) {
+      throw new RangeError('open boundary: cells, sides and incidence differ in length')
+    }
+    const gain = new Float64Array(cells.length)
+    const face = new Int32Array(cells.length)
+    const celerity = new Float64Array(cells.length)
+    for (let c = 0; c < cells.length; c++) {
+      const k = cells[c]!
+      const i = k % w
+      const j = (k - i) / w
+      const side = sides[c]!
+      const onEdge = side === OPEN_WEST ? i === 0 : side === OPEN_EAST ? i === w - 1 : side === OPEN_NORTH ? j === 0 : side === OPEN_SOUTH && j === hh - 1
+      if (!(k >= 0 && k < w * hh) || !onEdge) throw new RangeError(`open boundary: cell ${k} has no ${side} domain edge`)
+      if (!(this.z[k]! < 0)) throw new RangeError(`open boundary: cell ${k} is not below sea level`)
+      face[c] = side === OPEN_WEST ? j * (w + 1) : side === OPEN_EAST ? j * (w + 1) + w : side === OPEN_NORTH ? i : hh * w + i
+      celerity[c] = Math.sqrt(G * -this.z[k]!)
+      const cos = cosIncidence ? cosIncidence[c]! : 1
+      if (!(cos >= -1 && cos <= 1)) throw new RangeError('open boundary: incidence cosine outside [-1, 1]')
+      gain[c] = 1 + cos
+    }
     this.forced = cells
+    this.forcedSide = sides
+    this.forcedFace = face
+    this.forcedCelerity = celerity
+    this.forcedGain = gain
     this.forcedLevel = new Float64Array(cells.length)
     this.forcing = level
   }
@@ -259,6 +301,24 @@ export class FloodSolver {
         nNew[f] = nn
       }
     }
+    // Open boundary faces (Flather), external level at mid-step.
+    if (this.forcing) {
+      this.forcing(this.timeS + 0.5 * dt, this.forcedLevel)
+      for (let c = 0; c < this.forced.length; c++) {
+        const k = this.forced[c]!
+        const cel = this.forcedCelerity[c]!
+        let q = cel * (this.forcedGain[c]! * this.forcedLevel[c]! - z[k]! - h[k]!)
+        const cap = MAX_SPEED_M_S * Math.max(h[k]!, (cel * cel) / G)
+        if (q > cap) q = cap
+        else if (q < -cap) q = -cap
+        const side = this.forcedSide[c]!
+        // q is positive inward; M is +east, N is +north.
+        if (side === OPEN_WEST) mNew[this.forcedFace[c]!] = q
+        else if (side === OPEN_EAST) mNew[this.forcedFace[c]!] = -q
+        else if (side === OPEN_NORTH) nNew[this.forcedFace[c]!] = -q
+        else nNew[this.forcedFace[c]!] = q
+      }
+    }
     // Draining-time limiter: scale each cell's outflow to at most its volume.
     const lim = this.limit
     for (let j = 0; j < hh; j++) {
@@ -292,6 +352,13 @@ export class FloodSolver {
         if (v !== 0) nNew[f] = v * lim[v > 0 ? f : f - w]!
       }
     }
+    for (let c = 0; c < this.forced.length; c++) {
+      const side = this.forcedSide[c]!
+      const f = this.forcedFace[c]!
+      const arr = side === OPEN_WEST || side === OPEN_EAST ? mNew : nNew
+      const outward = side === OPEN_WEST || side === OPEN_SOUTH ? arr[f]! < 0 : arr[f]! > 0
+      if (outward) arr[f] = arr[f]! * lim[this.forced[c]!]!
+    }
     // Mass.
     for (let j = 0; j < hh; j++) {
       const inv = dt / this.area[j]!
@@ -306,14 +373,6 @@ export class FloodSolver {
       }
     }
     this.timeS += dt
-    if (this.forcing) {
-      this.forcing(this.timeS, this.forcedLevel)
-      for (let c = 0; c < this.forced.length; c++) {
-        const k = this.forced[c]!
-        const v = this.forcedLevel[c]! - z[k]!
-        h[k] = v > 0 ? v : 0
-      }
-    }
     const mx = this.maxDepth
     for (let k = 0; k < h.length; k++) if (h[k]! > mx[k]!) mx[k] = h[k]!
     this.m = mNew

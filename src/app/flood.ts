@@ -4,12 +4,13 @@ import type { GpuWaveSimulation } from '../ocean'
 import { floodSurfaceM, type FloodRunInput } from '../ocean/flood/job'
 import type { FloodWorkerReply } from '../ocean/flood/worker'
 import type { CoastProbe } from './coasts'
-import { type FloodBox, floodBoxes, FLOOD_CELL_DEG } from './floodPlan'
+import type { PopulationService } from '../data/population'
+import { admitFlood, type FloodBox, floodBoxes, FLOOD_CELL_DEG } from './floodPlan'
 
 /** Recorded candidate boxes and probes per box; bounds the probe gather and readback size. */
 const MAX_CANDIDATES = 24
 const MAX_PROBES_PER_BOX = 16
-/** Boxes flooded per impact (spec story 34), largest population first. */
+/** Boxes flooded per impact (spec story 34): the most populous qualifying coasts, largest first. */
 const MAX_FLOODS = 12
 /** Same arrival threshold as the global run (src/app/tsunami.ts). */
 const ARRIVAL_M = 0.1
@@ -63,7 +64,8 @@ interface Candidate {
   bedM: Float32Array | null
 }
 
-export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: ElevationService, coastal: CoastProbe[]): FloodRun {
+/** With a population service the results count people in flooded cells (FloodResult.floodedPeople). */
+export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: ElevationService, coastal: CoastProbe[], population?: PopulationService): FloodRun {
   const boxes = floodBoxes(source.grid, coastal, MAX_CANDIDATES, MAX_PROBES_PER_BOX)
   let offset = 0
   const cands: Candidate[] = boxes.map((box) => {
@@ -79,7 +81,8 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
   let worker: Worker | null = null
   let running: Candidate | null = null
   let percent = 0
-  let queuedTotal = 0
+  /** Boxes admitted and started (running, done or failed); waiting boxes are state 'queued'. */
+  let started = 0
   const done: FloodCoast[] = []
   let recordMs = 0
   let frames = 0
@@ -148,16 +151,28 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
   const launch = async (c: Candidate) => {
     running = c
     c.state = 'running'
+    started++
     percent = 0
     const startS = (c.arrivalS ?? 0) - LEAD_S
     const endS = (c.arrivalS ?? 0) + WINDOW_S
     try {
-      const elev = await elevation.coastGrid(c.box.bounds, FLOOD_CELL_DEG)
+      const [elev, people] = await Promise.all([
+        elevation.coastGrid(c.box.bounds, FLOOD_CELL_DEG),
+        population?.peopleGrid(c.box.bounds, FLOOD_CELL_DEG).catch((e: Error) => {
+          console.warn('[flood] population', c.box.label, e.message)
+          return null
+        }) ?? null,
+      ])
       if (disposed) return
       c.bedM = Float32Array.from(elev.data)
       const input: FloodRunInput = { id: c.box.id, elevation: elev, forcing: { probes: c.box.probes, ...c.series! }, startS, endS }
+      const transfer: Transferable[] = [elev.data.buffer, input.forcing.timesS.buffer, input.forcing.etaM.buffer]
+      if (people && people.width === elev.width && people.height === elev.height) {
+        input.people = people.data
+        transfer.push(people.data.buffer)
+      }
       worker ??= createWorker()
-      worker.postMessage(input, [elev.data.buffer, input.forcing.timesS.buffer, input.forcing.etaM.buffer])
+      worker.postMessage(input, transfer)
     } catch (e) {
       console.warn('[flood]', c.box.label, (e as Error).message)
       finish(c, null)
@@ -196,13 +211,19 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
       frames++
       for (const c of cands) {
         if (c.state !== 'recording' || c.arrivalS === null || sim.timeS < c.arrivalS + WINDOW_S) continue
-        if (c.peakM < MIN_OFFSHORE_M || queuedTotal >= MAX_FLOODS) {
+        const waiting = cands.filter((q) => q.state === 'queued')
+        const slot = c.peakM < MIN_OFFSHORE_M ? null : admitFlood(waiting.map((q) => q.box), started, c.box, MAX_FLOODS)
+        if (!slot?.admitted) {
           c.state = 'skipped'
           continue
         }
+        const out = slot.evicted && waiting.find((q) => q.box === slot.evicted)
+        if (out) {
+          out.state = 'skipped'
+          out.series = null
+        }
         c.state = 'queued'
         c.series = seriesFor(c, c.arrivalS - LEAD_S, c.arrivalS + WINDOW_S)
-        queuedTotal++
       }
       if (!running) {
         const next = cands.filter((c) => c.state === 'queued').sort((a, b) => b.box.population - a.box.population)[0]
@@ -213,7 +234,7 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
       const waiting = cands.filter((c) => c.state === 'queued').length
       const r = running
       return {
-        running: r ? { index: done.length + cands.filter((c) => c.state === 'failed').length + 1, total: queuedTotal, percent, label: r.box.label } : null,
+        running: r ? { index: done.length + cands.filter((c) => c.state === 'failed').length + 1, total: started + waiting, percent, label: r.box.label } : null,
         done,
         waiting,
       }

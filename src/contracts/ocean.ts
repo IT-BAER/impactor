@@ -68,6 +68,8 @@ export interface FloodResult {
   maxDepthM: number
   /** Largest sea level imposed at the box boundary (m). */
   peakForcingM: number
+  /** People living in flooded cells (GHS-POP 30" grid); absent when no population grid was given. */
+  floodedPeople?: number
   /** Nested non-dispersive model on 30" data without buildings or defences: always low. */
   confidence: 'low'
 }

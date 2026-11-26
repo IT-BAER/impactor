@@ -1,7 +1,7 @@
 import type { GeoPoint } from '../../contracts/common'
 import type { FloodResult, GeoGrid } from '../../contracts/ocean'
 import { EARTH_RADIUS_M } from '../constants'
-import { FloodSolver } from './solver'
+import { FloodSolver, OPEN_EAST, OPEN_NORTH, OPEN_SOUTH, OPEN_WEST } from './solver'
 
 const DEG = Math.PI / 180
 /** Manning n for open sea and shelf (Imamura et al. 2006, TUNAMI-N2 manual). */
@@ -30,6 +30,8 @@ export interface FloodRunInput {
   /** Simulated window in global simulation time (s). */
   startS: number
   endS: number
+  /** People per cell of the elevation grid (same layout); the result then counts people in flooded cells. */
+  people?: Float32Array
 }
 
 /** Sea = below sea level and 4-connected to the wet boundary ring or to water deeper than SEA_SEED_DEPTH_M. */
@@ -66,6 +68,58 @@ export function floodSurfaceM(bedM: ArrayLike<number>, depthM: ArrayLike<number>
   return s
 }
 
+/**
+ * Travel direction of the leading wave over the probes: unit vector along the gradient of a least-squares plane
+ * fitted to the probe arrival times (first |eta| above 10 % of the peak). Null when fewer than 3 probes arrive or they
+ * do not span a plane.
+ */
+export function waveDirection(forcing: FloodForcing): { east: number; north: number } | null {
+  const { probes, timesS, etaM } = forcing
+  const p = probes.length
+  let peak = 0
+  for (let k = 0; k < etaM.length; k++) peak = Math.max(peak, Math.abs(etaM[k]!))
+  if (!(peak > 0)) return null
+  const lat0 = probes.reduce((s, q) => s + q.latDeg, 0) / p
+  const lon0 = probes.reduce((s, q) => s + q.lonDeg, 0) / p
+  const cos0 = Math.cos(lat0 * DEG)
+  // Normal equations of t = a + b x + c y.
+  let n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0, st = 0, sxt = 0, syt = 0
+  for (let q = 0; q < p; q++) {
+    let t = NaN
+    for (let s = 0; s < timesS.length; s++) {
+      if (Math.abs(etaM[s * p + q]!) > 0.1 * peak) {
+        t = timesS[s]!
+        break
+      }
+    }
+    if (Number.isNaN(t)) continue
+    const x = (probes[q]!.lonDeg - lon0) * cos0 * DEG * EARTH_RADIUS_M
+    const y = (probes[q]!.latDeg - lat0) * DEG * EARTH_RADIUS_M
+    n++
+    sx += x
+    sy += y
+    sxx += x * x
+    sxy += x * y
+    syy += y * y
+    st += t
+    sxt += x * t
+    syt += y * t
+  }
+  if (n < 3) return null
+  // Centre the sums, then solve the 2 x 2 system for the slowness (b, c).
+  const cxx = sxx - (sx * sx) / n
+  const cxy = sxy - (sx * sy) / n
+  const cyy = syy - (sy * sy) / n
+  const cxt = sxt - (sx * st) / n
+  const cyt = syt - (sy * st) / n
+  const det = cxx * cyy - cxy * cxy
+  if (!(det > 1e-9 * (cxx + cyy) ** 2)) return null
+  const b = (cxt * cyy - cyt * cxy) / det
+  const c = (cyt * cxx - cxt * cxy) / det
+  const len = Math.hypot(b, c)
+  return len > 0 ? { east: b / len, north: c / len } : null
+}
+
 export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) => void): FloodResult {
   const g = input.elevation
   const { width: w, height: h } = g
@@ -73,6 +127,7 @@ export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) =
   const p = probes.length
   if (p === 0 || timesS.length === 0 || etaM.length !== p * timesS.length) throw new RangeError('flood forcing is empty or malformed')
   if (!(input.endS > input.startS)) throw new RangeError('flood window must have endS > startS')
+  if (input.people && input.people.length !== w * h) throw new RangeError('flood people grid differs from the elevation grid')
   const dLon = ((g.eastDeg - g.westDeg) / w) * DEG
   const dLat = ((g.northDeg - g.southDeg) / h) * DEG
   const latC = (j: number) => (g.northDeg - (j + 0.5) * (g.northDeg - g.southDeg) / h) * DEG
@@ -95,10 +150,30 @@ export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) =
   }
   const solver = new FloodSolver({ width: w, height: h, bedM, depthM, dxM, dyM: EARTH_RADIUS_M * dLat, faceWidthM, manningN })
 
-  // Wet ring cells take the global sea level, inverse-distance weighted over the nearest probes.
+  // Domain-edge faces of wet ring cells are open; their external level is the global sea level, inverse-distance
+  // weighted over the nearest probes (a corner cell has two faces).
+  // The external velocity follows the leading wave's direction (normal incidence if unknown).
+  const dir = waveDirection(input.forcing)
   const forced: number[] = []
+  const sides: number[] = []
+  const cosIn: number[] = []
   for (let j = 0; j < h; j++) {
-    for (let i = 0; i < w; i++) if ((i === 0 || j === 0 || i === w - 1 || j === h - 1) && sea[j * w + i]) forced.push(j * w + i)
+    for (let i = 0; i < w; i++) {
+      const k = j * w + i
+      if (!sea[k]) continue
+      const edges = [
+        [i === 0, OPEN_WEST, dir ? dir.east : 1],
+        [i === w - 1, OPEN_EAST, dir ? -dir.east : 1],
+        [j === 0, OPEN_NORTH, dir ? -dir.north : 1],
+        [j === h - 1, OPEN_SOUTH, dir ? dir.north : 1],
+      ] as const
+      for (const [edge, side, cos] of edges) {
+        if (!edge) continue
+        forced.push(k)
+        sides.push(side)
+        cosIn.push(cos)
+      }
+    }
   }
   const nb = Math.min(PROBE_NEIGHBOURS, p)
   const idx = new Int32Array(forced.length * nb)
@@ -122,7 +197,7 @@ export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) =
   const atTime = new Float64Array(p)
   let cursor = 0
   let peakForcingM = 0
-  solver.setForcing(Int32Array.from(forced), (tS, out) => {
+  solver.setOpenBoundary(Int32Array.from(forced), Int8Array.from(sides), (tS, out) => {
     const t = input.startS + tS
     const last = timesS.length - 1
     while (cursor < last && timesS[cursor + 1]! <= t) cursor++
@@ -138,7 +213,7 @@ export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) =
       out[c] = v
       if (v > peakForcingM) peakForcingM = v
     }
-  })
+  }, Float64Array.from(cosIn))
 
   const steps = Math.ceil((input.endS - input.startS) / solver.dtS)
   const chunk = Math.max(1, Math.floor(steps / 100))
@@ -150,6 +225,7 @@ export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) =
   const depth = new Float32Array(w * h)
   let floodedAreaM2 = 0
   let maxDepthM = 0
+  let floodedPeople = 0
   for (let j = 0; j < h; j++) {
     for (let i = 0; i < w; i++) {
       const k = j * w + i
@@ -157,6 +233,7 @@ export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) =
       if (sea[k] || !(d > FLOODED_MIN_DEPTH_M)) continue
       depth[k] = d
       floodedAreaM2 += solver.cellAreaM2(j)
+      if (input.people) floodedPeople += input.people[k]!
       maxDepthM = Math.max(maxDepthM, d)
     }
   }
@@ -166,6 +243,7 @@ export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) =
     floodedAreaM2,
     maxDepthM,
     peakForcingM,
+    ...(input.people ? { floodedPeople } : {}),
     confidence: 'low',
   }
 }
