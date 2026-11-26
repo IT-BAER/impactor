@@ -1,0 +1,60 @@
+import { BackSide, BoxGeometry, FrontSide, Mesh, type ShaderMaterial, type Vector3 } from 'three'
+import { blackbodyRgb, relativeRadiance } from './blackbody'
+import type { EffectBudget } from './budgets'
+import { type SharedUniforms, volumeMaterial } from './materials'
+import type { PlumeState } from './schedule'
+
+/** Radiance scale of thermal emission relative to the lit smoke (linear HDR). */
+const EMISSION_SCALE = 3
+
+const rgb: [number, number, number] = [0, 0, 0]
+
+/** Ray-marched cloud (ellipsoid ball plus optional stem) inside a box fitted every update. */
+export class VolumeObject {
+  readonly mesh: Mesh<BoxGeometry, ShaderMaterial>
+
+  constructor(shared: SharedUniforms, budget: EffectBudget, name: string, albedo: readonly [number, number, number]) {
+    const m = volumeMaterial(shared, budget.volumeSteps, budget.lightSteps, budget.noiseOctaves)
+    ;(m.uniforms.uAlbedo!.value as Vector3).set(albedo[0], albedo[1], albedo[2])
+    this.mesh = new Mesh(new BoxGeometry(2, 2, 2), m)
+    this.mesh.name = name
+    this.mesh.frustumCulled = false
+  }
+
+  /** phase drives the noise drift; it must be a pure function of tS. */
+  set(st: PlumeState, phase: number, camLocal: Vector3): void {
+    const u = this.mesh.material.uniforms
+    const hasStem = st.stemSigma > 0 && st.stemTop > 0
+    const halfXY = Math.max(st.radiusH * 1.3, hasStem ? st.stemRadius * 1.4 : 0)
+    const zTop = st.centerZ + st.radiusV * 1.3
+    const zBot = hasStem ? 0 : Math.max(0, st.centerZ - st.radiusV * 1.3)
+    const cz = 0.5 * (zTop + zBot)
+    const hz = Math.max(1, 0.5 * (zTop - zBot))
+    this.mesh.position.set(0, 0, cz)
+    this.mesh.scale.set(halfXY, halfXY, hz)
+    ;(u.uBoxCenter!.value as Vector3).set(0, 0, cz)
+    ;(u.uBoxHalf!.value as Vector3).set(halfXY, halfXY, hz)
+    ;(u.uBall!.value as { set(x: number, y: number, z: number, w: number): void }).set(st.centerZ, st.radiusH, st.radiusV, st.sigma)
+    ;(u.uStem!.value as Vector3).set(st.stemRadius, st.stemTop, hasStem ? st.stemSigma : 0)
+    const tc = st.temperatureK * 1.25
+    const te = st.temperatureK * 0.8
+    blackbodyRgb(tc, rgb)
+    ;(u.uHotCore!.value as Vector3).set(rgb[0], rgb[1], rgb[2]).multiplyScalar(relativeRadiance(tc) * EMISSION_SCALE)
+    blackbodyRgb(te, rgb)
+    ;(u.uHotEdge!.value as Vector3).set(rgb[0], rgb[1], rgb[2]).multiplyScalar(relativeRadiance(te) * EMISSION_SCALE)
+    u.uHotness!.value = st.hotness
+    u.uPhase!.value = phase
+    ;(u.uCamLocal!.value as Vector3).copy(camLocal)
+    const margin = 1.02
+    const inside =
+      Math.abs(camLocal.x) < halfXY * margin && Math.abs(camLocal.y) < halfXY * margin && Math.abs(camLocal.z - cz) < hz * margin
+    // Inside the box the front faces are behind the camera: draw back faces without depth test.
+    this.mesh.material.side = inside ? BackSide : FrontSide
+    this.mesh.material.depthTest = !inside
+  }
+
+  dispose(): void {
+    this.mesh.geometry.dispose()
+    this.mesh.material.dispose()
+  }
+}

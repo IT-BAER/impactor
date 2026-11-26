@@ -1,0 +1,634 @@
+// Pure timing and shape logic of the impact visuals: no three.js, no rendering.
+// Sizes and times come from the ImpactResult and the injected front function. Where the
+// result has no field for a purely visual quantity (cloud lifetimes, drift), a named
+// VISUAL_ constant or a stated kinematic estimate is used instead.
+import type { EntrySample, Front, ImpactResult, Regime } from '../contracts'
+
+export const G = 9.81
+export const EARTH_RADIUS_M = 6_371_000
+const MT_J = 4.184e15
+
+/** Decay time of the glowing ionised trail behind the head. */
+export const VISUAL_ION_TAU_S = 1.5
+/** Fade time of the persistent dust and smoke trail. */
+export const VISUAL_DUST_TRAIL_TAU_S = 240
+/** Lateral turbulent spreading of trail dust. */
+export const VISUAL_DUST_SPREAD_MS = 3
+/** Fade time of a non-ground smoke cloud (airburst remnant). */
+export const VISUAL_CLOUD_TAU_S = 600
+/** Base fade time of the long-term haze over a ground impact. */
+export const VISUAL_HAZE_TAU_S = 5400
+/** Fade time of lingering water spray and steam. */
+export const VISUAL_STEAM_TAU_S = 1200
+
+export type SubEffect =
+  | 'entryHead'
+  | 'fragments'
+  | 'ionTrail'
+  | 'dustTrail'
+  | 'flash'
+  | 'fireball'
+  | 'plume'
+  | 'haze'
+  | 'shock'
+  | 'ejecta'
+  | 'waterCavity'
+  | 'crown'
+  | 'steam'
+
+export const SUB_EFFECTS: readonly SubEffect[] = [
+  'entryHead',
+  'fragments',
+  'ionTrail',
+  'dustTrail',
+  'flash',
+  'fireball',
+  'plume',
+  'haze',
+  'shock',
+  'ejecta',
+  'waterCavity',
+  'crown',
+  'steam',
+]
+
+export type FrontFn = (front: Front, tS: number) => number | null
+
+/** Tabulated front radius over log-spaced times; inverts radius to arrival time. */
+export class FrontTable {
+  readonly times: Float64Array
+  readonly radii: Float64Array
+  readonly firstS: number | null
+
+  constructor(fn: FrontFn, front: Front, minS = 1e-3, maxS = 3e5, n = 480) {
+    this.times = new Float64Array(n)
+    this.radii = new Float64Array(n)
+    let first: number | null = null
+    for (let i = 0; i < n; i++) {
+      const t = minS * Math.pow(maxS / minS, i / (n - 1))
+      const r = fn(front, t)
+      this.times[i] = t
+      this.radii[i] = r !== null && Number.isFinite(r) && r > 0 ? r : NaN
+      if (first === null && !Number.isNaN(this.radii[i]!)) first = t
+    }
+    this.firstS = first
+  }
+
+  /** First time the front reaches radiusM, or null if it never does in the table range. */
+  timeAtRadius(radiusM: number): number | null {
+    let prevT = 0
+    let prevR = 0
+    for (let i = 0; i < this.times.length; i++) {
+      const r = this.radii[i]!
+      if (Number.isNaN(r)) continue
+      const t = this.times[i]!
+      if (r >= radiusM) {
+        if (prevR <= 0 || r === prevR) return t
+        return prevT + ((radiusM - prevR) / (r - prevR)) * (t - prevT)
+      }
+      prevT = t
+      prevR = r
+    }
+    return null
+  }
+}
+
+/** Straight entry path ending at the burst or impact point straight above the ENU origin. */
+export class EntryPath {
+  /** Unit vector from the end point back up the path (ENU). */
+  readonly up: [number, number, number]
+  readonly endAltM: number
+  private readonly sinA: number
+
+  constructor(angleDeg: number, azimuthDeg: number, endAltM: number) {
+    const a = (Math.min(90, Math.max(1, angleDeg)) * Math.PI) / 180
+    const az = (azimuthDeg * Math.PI) / 180
+    this.sinA = Math.sin(a)
+    this.up = [-Math.cos(a) * Math.sin(az), -Math.cos(a) * Math.cos(az), Math.sin(a)]
+    this.endAltM = endAltM
+  }
+
+  /** Distance back along the path where the altitude above a spherical Earth equals altM. */
+  lengthAtAltitude(altM: number): number {
+    if (altM <= this.endAltM) return 0
+    const rb = EARTH_RADIUS_M + this.endAltM
+    const rh = EARTH_RADIUS_M + altM
+    const s = rb * this.sinA
+    return -s + Math.sqrt(s * s + rh * rh - rb * rb)
+  }
+
+  altitudeAtLength(lengthM: number): number {
+    const x = lengthM * this.up[0]
+    const y = lengthM * this.up[1]
+    const z = this.endAltM + lengthM * this.up[2] + EARTH_RADIUS_M
+    return Math.sqrt(x * x + y * y + z * z) - EARTH_RADIUS_M
+  }
+
+  point(lengthM: number, out: [number, number, number]): [number, number, number] {
+    out[0] = lengthM * this.up[0]
+    out[1] = lengthM * this.up[1]
+    out[2] = this.endAltM + lengthM * this.up[2]
+    return out
+  }
+}
+
+/** Linear interpolation of the entry profile at tS; false outside the profile. */
+export function sampleProfile(profile: readonly EntrySample[], tS: number, out: EntrySample): boolean {
+  const n = profile.length
+  if (n === 0) return false
+  const first = profile[0]!
+  const last = profile[n - 1]!
+  if (tS < first.tS || tS > last.tS) return false
+  let lo = 0
+  let hi = n - 1
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1
+    if (profile[mid]!.tS <= tS) lo = mid
+    else hi = mid
+  }
+  const a = profile[lo]!
+  const b = profile[hi]!
+  const w = b.tS > a.tS ? (tS - a.tS) / (b.tS - a.tS) : 0
+  out.tS = tS
+  out.altitudeM = a.altitudeM + (b.altitudeM - a.altitudeM) * w
+  out.velocityMS = a.velocityMS + (b.velocityMS - a.velocityMS) * w
+  out.diameterM = a.diameterM + (b.diameterM - a.diameterM) * w
+  out.energyLossJPerM = a.energyLossJPerM + (b.energyLossJPerM - a.energyLossJPerM) * w
+  return true
+}
+
+/** Time at which the descending profile passes altM; null if outside its altitude range. */
+export function timeAtAltitude(profile: readonly EntrySample[], altM: number): number | null {
+  for (let i = 1; i < profile.length; i++) {
+    const a = profile[i - 1]!
+    const b = profile[i]!
+    if (a.altitudeM >= altM && b.altitudeM <= altM) {
+      const span = a.altitudeM - b.altitudeM
+      const w = span > 0 ? (a.altitudeM - altM) / span : 0
+      return a.tS + (b.tS - a.tS) * w
+    }
+  }
+  return null
+}
+
+/** Visual head temperature from speed: plasma around faster bodies glows hotter and bluer. */
+export function headTemperatureK(velocityMS: number): number {
+  return Math.min(11_000, Math.max(3000, 2500 + 0.3 * velocityMS))
+}
+
+/** Luminous power proxy of the head, energy loss per metre times speed (W). */
+export function headPowerW(s: EntrySample): number {
+  return Math.max(0, s.energyLossJPerM * s.velocityMS)
+}
+
+/** HDR brightness of the head on a log scale of its power. */
+export function headIntensity(s: EntrySample): number {
+  return Math.max(0.15, Math.log10(Math.max(1, headPowerW(s))) - 7)
+}
+
+/** Radius of the glow around the head, from body size and power. */
+export function headHaloM(s: EntrySample): number {
+  return Math.max(3 * s.diameterM, 2e-3 * Math.cbrt(headPowerW(s)))
+}
+
+export interface FlashParams {
+  tau1S: number
+  tau2S: number
+  w1: number
+  endS: number
+  /** Size of the light source for the camera brightness falloff. */
+  scaleM: number
+  /** Burst point (ENU). */
+  point: [number, number, number]
+}
+
+export interface PlumeParams {
+  radiusM: number
+  tMaxS: number
+  tDurS: number
+  burstAltM: number
+  ground: boolean
+  water: boolean
+  mushroom: boolean
+  stem: boolean
+  stabHeightM: number
+  liftS: number
+  riseS: number
+  stabS: number
+  glowEndS: number
+  spreadMS: number
+  fadeS: number
+  endS: number
+}
+
+export interface ShockParams {
+  burstAltM: number
+  scaleM: number
+  groundStartS: number | null
+  startS: number
+  endS: number
+  endShellM: number
+  skirtStrength: number
+}
+
+export interface EjectaParams {
+  transientRadiusM: number
+  excavationS: number
+  maxRangeM: number
+  strength: number
+  fallbackFadeS: number
+  endS: number
+  table: FrontTable | null
+}
+
+export interface WaterParams {
+  cavityRadiusM: number
+  cavityDepthM: number
+  formS: number
+  collapseEndS: number
+  crownHeightM: number
+  crownEndS: number
+  steamStartS: number
+  steamHeightM: number
+  steamRiseS: number
+  steamEndS: number
+}
+
+export interface Schedule {
+  regime: Regime
+  entryStartS: number
+  entryEndS: number
+  breakupS: number | null
+  ionEndS: number
+  dustEndS: number
+  path: EntryPath
+  flash: FlashParams
+  plume: PlumeParams | null
+  shock: ShockParams | null
+  ejecta: EjectaParams | null
+  water: WaterParams | null
+}
+
+function clamp(x: number, a: number, b: number): number {
+  return Math.min(b, Math.max(a, x))
+}
+
+/** Ballistic time of flight for range D at 45 degrees; kinematic fallback when no front exists. */
+export function ballisticTimeS(rangeM: number): number {
+  return Math.sqrt((2 * Math.max(0, rangeM)) / G)
+}
+
+/** Formation time of a transient cavity of diameter D, order sqrt(D/g) (visual timing estimate). */
+export function formationTimeS(diameterM: number): number {
+  return 0.8 * Math.sqrt(diameterM / G)
+}
+
+export function buildSchedule(result: ImpactResult, front: FrontFn): Schedule {
+  const profile = result.entry.profile
+  const entryStartS = profile[0]?.tS ?? 0
+  const entryEndS = profile[profile.length - 1]?.tS ?? 0
+  const airAlt = result.entry.airburstAltitudeM?.value ?? null
+  const burstAltM =
+    result.regime === 'airburst' && airAlt !== null
+      ? airAlt
+      : result.regime === 'burnup' || result.regime === 'planetScale'
+        ? (airAlt ?? (result.regime === 'burnup' ? (profile[profile.length - 1]?.altitudeM ?? 0) : 0))
+        : 0
+  const sc = result.scenario.entry
+  const path = new EntryPath(sc.angleDeg, sc.azimuthDeg, burstAltM)
+  const breakupAlt = result.entry.breakupAltitudeM?.value ?? null
+  const breakupS = breakupAlt !== null ? timeAtAltitude(profile, breakupAlt) : null
+
+  const fb = result.fireball
+  const crater = result.crater
+  const water = result.water
+  const lastSample = profile[profile.length - 1]
+  const terminalScale = lastSample ? headHaloM(lastSample) : 10
+  const scaleM = fb?.radiusM.value ?? (crater ? crater.transientDiameterM.value / 2 : terminalScale)
+
+  const tau1S = fb ? Math.max(0.01, fb.maxRadiationTimeS.value) : 0.05
+  const tau2S = fb ? Math.max(4 * tau1S, fb.irradiationDurationS.value / 3) : 0.5
+  const flash: FlashParams = {
+    tau1S,
+    tau2S,
+    w1: 0.55,
+    endS: Math.max(tau1S, tau2S) * Math.log(2000),
+    scaleM,
+    point: [0, 0, burstAltM],
+  }
+
+  let plume: PlumeParams | null = null
+  if (fb) {
+    const R = fb.radiusM.value
+    const tMaxS = Math.max(1e-3, fb.maxRadiationTimeS.value)
+    const tDurS = Math.max(2 * tMaxS, fb.irradiationDurationS.value)
+    const mt = result.entry.releasedEnergyJ.value / MT_J
+    const ground = result.regime === 'ground'
+    const low = burstAltM < 3 * R
+    const mushroom = mt >= 1 && low
+    const stabHeightM = mushroom ? Math.max(burstAltM + 2 * R, Math.min(25 * R, 50_000 + 3 * R)) : burstAltM + 3 * R
+    const liftS = Math.max(0.5 * tDurS, 5 * tMaxS)
+    const riseS = 8 * Math.sqrt((stabHeightM - burstAltM) / G)
+    const stabS = liftS + riseS
+    const fadeS = ground ? VISUAL_HAZE_TAU_S * (1 + Math.log10(Math.max(1, mt)) / 4) : mushroom ? 3 * VISUAL_CLOUD_TAU_S : VISUAL_CLOUD_TAU_S
+    plume = {
+      radiusM: R,
+      tMaxS,
+      tDurS,
+      burstAltM,
+      ground,
+      water: water !== null,
+      mushroom,
+      stem: ground || (mushroom && burstAltM < 1.5 * R),
+      stabHeightM,
+      liftS,
+      riseS,
+      stabS,
+      glowEndS: 3 * tDurS,
+      spreadMS: ground || mushroom ? Math.max(15, stabHeightM / 600) : 5,
+      fadeS,
+      endS: Math.max(3 * tDurS, stabS + 5 * fadeS),
+    }
+  }
+
+  let shock: ShockParams | null = null
+  if (result.regime === 'airburst' || result.regime === 'ground') {
+    const table = new FrontTable(front, 'airblast')
+    if (table.firstS !== null) {
+      const endShellM = Math.max(30 * scaleM, 2 * burstAltM)
+      const groundEnd = Math.sqrt(Math.max(0, endShellM * endShellM - burstAltM * burstAltM))
+      const endS = table.timeAtRadius(groundEnd) ?? table.times[table.times.length - 1]!
+      shock = {
+        burstAltM,
+        scaleM,
+        groundStartS: table.firstS,
+        startS: burstAltM > 0 ? 0 : table.firstS,
+        endS,
+        endShellM,
+        skirtStrength: result.regime === 'ground' ? 1 : Math.exp(-burstAltM / (3 * scaleM)),
+      }
+    }
+  }
+
+  let ejecta: EjectaParams | null = null
+  if (crater && result.regime === 'ground') {
+    const Rt = crater.transientDiameterM.value / 2
+    const strength = water ? clamp((water.cavityDepthM.value - water.depthM) / water.cavityDepthM.value, 0, 1) : 1
+    if (strength > 0) {
+      const tbl = new FrontTable(front, 'ejecta')
+      const table = tbl.firstS !== null ? tbl : null
+      const maxRangeM = 8 * Rt
+      const tLand = table?.timeAtRadius(maxRangeM) ?? ballisticTimeS(maxRangeM)
+      const fallbackFadeS = Math.max(60, 0.5 * tLand)
+      ejecta = {
+        transientRadiusM: Rt,
+        excavationS: formationTimeS(crater.transientDiameterM.value),
+        maxRangeM,
+        strength,
+        fallbackFadeS,
+        endS: tLand + 5 * fallbackFadeS,
+        table,
+      }
+    }
+  }
+
+  let waterP: WaterParams | null = null
+  if (water && result.regime !== 'burnup' && result.regime !== 'airburst') {
+    const Rc = water.cavityDiameterM.value / 2
+    const Dc = water.cavityDepthM.value
+    const formS = formationTimeS(water.cavityDiameterM.value)
+    const steamHeightM = 3 * Dc
+    const steamRiseS = 8 * Math.sqrt(steamHeightM / G)
+    const steamStartS = 0.5 * formS
+    waterP = {
+      cavityRadiusM: Rc,
+      cavityDepthM: Dc,
+      formS,
+      collapseEndS: 2.2 * formS,
+      crownHeightM: 0.5 * Dc,
+      crownEndS: 2.5 * formS,
+      steamStartS,
+      steamHeightM,
+      steamRiseS,
+      steamEndS: steamStartS + steamRiseS + 5 * VISUAL_STEAM_TAU_S,
+    }
+  }
+
+  return {
+    regime: result.regime,
+    entryStartS,
+    entryEndS,
+    breakupS,
+    ionEndS: entryEndS + 8 * VISUAL_ION_TAU_S,
+    dustEndS: entryEndS + 6 * VISUAL_DUST_TRAIL_TAU_S,
+    path,
+    flash,
+    plume,
+    shock,
+    ejecta,
+    water: waterP,
+  }
+}
+
+export type ActiveSet = Record<SubEffect, boolean>
+
+export function activeEffects(s: Schedule, tS: number): ActiveSet {
+  const p = s.plume
+  const w = s.water
+  const inEntry = tS >= s.entryStartS
+  return {
+    entryHead: inEntry && tS < s.entryEndS,
+    fragments: s.breakupS !== null && tS >= s.breakupS && tS < s.entryEndS,
+    ionTrail: inEntry && tS < s.ionEndS,
+    dustTrail: inEntry && tS < s.dustEndS,
+    flash: tS >= 0 && tS < s.flash.endS,
+    fireball: p !== null && tS >= 0 && tS < p.glowEndS,
+    plume: p !== null && tS >= p.tDurS && tS < (p.ground ? p.stabS : p.endS),
+    haze: p !== null && p.ground && tS >= p.stabS && tS < p.endS,
+    shock: s.shock !== null && tS >= s.shock.startS && tS < s.shock.endS,
+    ejecta: s.ejecta !== null && tS >= 0 && tS < s.ejecta.endS,
+    waterCavity: w !== null && tS >= 0 && tS < w.collapseEndS,
+    crown: w !== null && tS >= 0 && tS < w.crownEndS,
+    steam: w !== null && tS >= w.steamStartS && tS < w.steamEndS,
+  }
+}
+
+/** Time shape of the impact flash: 0 before impact, 1 at impact, monotonic decay after. */
+export function flashCurve(s: Schedule, tS: number): number {
+  if (tS < 0) return 0
+  const f = s.flash
+  return f.w1 * Math.exp(-tS / f.tau1S) + (1 - f.w1) * Math.exp(-tS / f.tau2S)
+}
+
+/** Fireball effective temperature: hot flash, thermal maximum, then cooling to a dull glow. */
+export function fireballTemperatureK(p: PlumeParams, tS: number): number {
+  const knots: [number, number][] = [
+    [0.01 * p.tMaxS, 14_000],
+    [p.tMaxS, 6500],
+    [p.tDurS, 2500],
+    [3 * p.tDurS, 800],
+    [10 * p.tDurS, 400],
+  ]
+  if (tS <= knots[0]![0]) return knots[0]![1]
+  for (let i = 1; i < knots.length; i++) {
+    const [t1, T1] = knots[i]!
+    if (tS <= t1) {
+      const [t0, T0] = knots[i - 1]!
+      const w = Math.log(tS / t0) / Math.log(t1 / t0)
+      return Math.exp(Math.log(T0) + (Math.log(T1) - Math.log(T0)) * w)
+    }
+  }
+  return knots[knots.length - 1]![1]
+}
+
+function easeOut(x: number): number {
+  const c = clamp(x, 0, 1)
+  return 1 - (1 - c) * (1 - c)
+}
+
+function smooth(a: number, b: number, x: number): number {
+  const t = clamp((x - a) / (b - a), 0, 1)
+  return t * t * (3 - 2 * t)
+}
+
+export interface PlumeState {
+  /** Ellipsoid cloud: centre height, horizontal and vertical radius, extinction per metre. */
+  centerZ: number
+  radiusH: number
+  radiusV: number
+  sigma: number
+  /** Stem (dust column): radius, top height, extinction per metre. */
+  stemRadius: number
+  stemTop: number
+  stemSigma: number
+  temperatureK: number
+  /** 0..1 weight of thermal emission. */
+  hotness: number
+}
+
+/** Shape of the fireball, mushroom cloud, dust column and haze as a function of time. */
+export function plumeState(p: PlumeParams, tS: number): PlumeState {
+  const R = p.radiusM
+  const t = Math.max(0, tS)
+  const grow = t < p.tMaxS ? Math.max(0.03, Math.pow(t / p.tMaxS, 0.4)) : Math.min(1.4, 1 + 0.08 * Math.log(t / p.tMaxS))
+  const e = easeOut((t - p.liftS) / p.riseS)
+  const centerZ = p.burstAltM + (p.stabHeightM - p.burstAltM) * e
+  const r = R * grow * (1 + (p.mushroom ? 0.6 : 0.3) * e)
+  let radiusH = r * (1 + (p.mushroom ? 0.8 : 0.2) * e)
+  let radiusV = r * (1 - (p.mushroom ? 0.45 : 0.1) * e)
+  const temperatureK = fireballTemperatureK(p, t)
+  const hotness = 1 - smooth(p.tDurS, p.glowEndS, t)
+  let tau = 8 - 3 * smooth(p.tDurS, p.glowEndS, t)
+  const after = Math.max(0, t - p.stabS)
+  if (p.ground) {
+    const radiusStab = radiusH
+    radiusH += p.spreadMS * after
+    radiusV *= 1 - 0.4 * smooth(0, p.fadeS, after)
+    const dilution = (radiusStab / radiusH) * (radiusStab / radiusH)
+    tau *= Math.max(dilution, 0.04) * Math.exp(-after / p.fadeS)
+  } else {
+    radiusH += 0.3 * p.spreadMS * after
+    const sinceCool = Math.max(0, t - p.tDurS)
+    tau *= Math.exp(-sinceCool / p.fadeS)
+  }
+  let stemRadius = 0
+  let stemTop = 0
+  let stemSigma = 0
+  if (p.stem) {
+    stemRadius = R * (0.22 + 0.18 * e)
+    stemTop = Math.max(0, centerZ - 0.6 * radiusV)
+    const fadeStem = Math.min(p.fadeS, 1800)
+    const tauStem = 3 * smooth(0.3 * p.liftS, p.liftS + 0.3 * p.riseS, t) * Math.exp(-after / fadeStem)
+    stemSigma = stemTop > 0 ? tauStem / stemRadius : 0
+  }
+  return {
+    centerZ,
+    radiusH,
+    radiusV,
+    sigma: tau / Math.max(1, radiusV),
+    stemRadius,
+    stemTop,
+    stemSigma,
+    temperatureK,
+    hotness,
+  }
+}
+
+/** Steam column over a water impact, in the same shape terms as the plume. */
+export function steamState(w: WaterParams, tS: number): PlumeState {
+  const t = tS - w.steamStartS
+  const e = easeOut(t / w.steamRiseS)
+  const Rc = w.cavityRadiusM
+  const top = Math.max(0.05 * w.steamHeightM, w.steamHeightM * e)
+  const fade = Math.exp(-Math.max(0, t - w.steamRiseS) / VISUAL_STEAM_TAU_S) * smooth(0, 0.3 * w.formS, t)
+  const radiusH = 0.45 * Rc * (1 + 0.6 * e)
+  const radiusV = 0.35 * Rc * (1 + 0.4 * e)
+  const stemRadius = 0.28 * Rc
+  return {
+    centerZ: top,
+    radiusH,
+    radiusV,
+    sigma: (4 * fade) / radiusV,
+    stemRadius,
+    stemTop: top - 0.5 * radiusV,
+    stemSigma: (2.5 * fade) / stemRadius,
+    temperatureK: 300,
+    hotness: 0,
+  }
+}
+
+export interface CavityState {
+  radiusM: number
+  depthM: number
+}
+
+export function cavityState(w: WaterParams, tS: number): CavityState {
+  const t = Math.max(0, tS)
+  const g = Math.max(0.02, Math.pow(Math.min(1, t / w.formS), 0.4))
+  const radiusM = w.cavityRadiusM * g
+  let depthM = w.cavityDepthM * g
+  if (t > w.formS) {
+    const c = clamp((t - w.formS) / (w.collapseEndS - w.formS), 0, 1)
+    depthM = w.cavityDepthM * 0.5 * (1 + Math.cos(Math.PI * c))
+  }
+  return { radiusM, depthM }
+}
+
+/** Crown splash wall height: rises with the cavity and falls back. */
+export function crownHeightM(w: WaterParams, tS: number): number {
+  const x = clamp(tS / w.crownEndS, 0, 1)
+  return w.crownHeightM * 4 * x * (1 - x)
+}
+
+/** Arrival time of ejecta at ground range D, from the physics front or ballistic fallback. */
+export function ejectaArrivalS(e: EjectaParams, rangeM: number): number {
+  return e.table?.timeAtRadius(rangeM) ?? ballisticTimeS(rangeM)
+}
+
+export interface CurtainState {
+  baseRadiusM: number
+  heightM: number
+  alpha: number
+}
+
+export function curtainState(e: EjectaParams, tS: number, front: FrontFn): CurtainState {
+  const Rt = e.transientRadiusM
+  const t = Math.max(0, tS)
+  const rim = Rt * Math.pow(Math.min(1, t / e.excavationS), 0.4)
+  const f = e.table ? front('ejecta', t) : 0.5 * G * t * t
+  const baseRadiusM = Math.min(e.maxRangeM, Math.max(rim, f ?? 0))
+  const heightM = 0.8 * baseRadiusM
+  const alpha = e.strength * 0.85 * Math.pow(Rt / Math.max(Rt, baseRadiusM), 1.3) * smooth(0, 0.05 * e.excavationS, t)
+  return { baseRadiusM, heightM, alpha: baseRadiusM >= e.maxRangeM ? 0 : alpha }
+}
+
+/** 3D radius of the shock shell around the burst point. */
+export function shockShellRadiusM(s: ShockParams, tS: number, front: FrontFn): number | null {
+  if (tS <= 0) return null
+  const rg = front('airblast', tS)
+  if (rg !== null && rg > 0) return Math.sqrt(rg * rg + s.burstAltM * s.burstAltM)
+  if (s.burstAltM > 0 && s.groundStartS !== null && tS < s.groundStartS) {
+    return s.burstAltM * Math.pow(tS / s.groundStartS, 0.6)
+  }
+  return null
+}

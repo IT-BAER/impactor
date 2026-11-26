@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Impactor - effects harness</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #05070a;
+        color: #c9d2de;
+        font: 300 12px/1.45 system-ui, 'Segoe UI', sans-serif;
+        overflow: hidden;
+      }
+      canvas {
+        display: block;
+      }
+      #panel {
+        position: absolute;
+        top: 12px;
+        left: 12px;
+        width: 340px;
+        padding: 12px 14px;
+        background: rgba(8, 11, 16, 0.86);
+        border: 1px solid #1d2733;
+        border-radius: 4px;
+      }
+      #panel h1 {
+        margin: 0 0 8px;
+        font-size: 13px;
+        font-weight: 400;
+        letter-spacing: 0.06em;
+        color: #9fb2c8;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 6px 0;
+      }
+      .row label {
+        width: 64px;
+        color: #7f90a4;
+      }
+      select,
+      button,
+      input[type='range'] {
+        font: inherit;
+        color: #c9d2de;
+        background: #0d131b;
+        border: 1px solid #243142;
+        border-radius: 3px;
+        padding: 2px 6px;
+      }
+      select {
+        flex: 1;
+      }
+      button:hover {
+        border-color: #5d7896;
+      }
+      input[type='range'] {
+        flex: 1;
+        padding: 0;
+        accent-color: #6f8aa8;
+      }
+      #time {
+        font-variant-numeric: tabular-nums;
+        color: #dfe6ef;
+        min-width: 92px;
+      }
+      #stats,
+      #active {
+        color: #7f90a4;
+        font-variant-numeric: tabular-nums;
+      }
+      #active {
+        min-height: 2.9em;
+      }
+      #errors {
+        position: absolute;
+        right: 12px;
+        bottom: 12px;
+        max-width: 60vw;
+        max-height: 45vh;
+        overflow: auto;
+        margin: 0;
+        padding: 10px 12px;
+        background: rgba(30, 8, 10, 0.92);
+        border: 1px solid #7a2a32;
+        color: #f1c9cd;
+        font: 11px/1.4 ui-monospace, Consolas, monospace;
+        white-space: pre-wrap;
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="panel">
+      <h1>IMPACT EFFECTS</h1>
+      <div class="row"><label for="scenario">Scenario</label><select id="scenario"></select></div>
+      <div class="row">
+        <label for="quality">Quality</label>
+        <select id="quality">
+          <option value="low">Low</option>
+          <option value="medium" selected>Medium</option>
+          <option value="high">High</option>
+          <option value="ultra">Ultra</option>
+        </select>
+      </div>
+      <div class="row">
+        <label>View</label>
+        <button id="frameEntry">Entry</button>
+        <button id="frameImpact">Impact</button>
+        <button id="frameWide">Wide</button>
+        <button id="frameHigh">Overhead</button>
+      </div>
+      <div class="row">
+        <label>Time</label>
+        <button id="play">Play</button>
+        <select id="rate">
+          <option value="0.1">0.1x</option>
+          <option value="0.25">0.25x</option>
+          <option value="1" selected>1x</option>
+          <option value="5">5x</option>
+          <option value="30">30x</option>
+          <option value="120">120x</option>
+          <option value="600">600x</option>
+        </select>
+        <span id="time">0.00 s</span>
+      </div>
+      <div class="row"><input id="scrub" type="range" min="0" max="10000" step="1" value="0" /></div>
+      <div class="row">
+        <label>Jump</label>
+        <button data-t="entry">Entry</button>
+        <button data-t="-1">-1 s</button>
+        <button data-t="0">0</button>
+        <button data-t="10">10 s</button>
+        <button data-t="60">1 min</button>
+        <button data-t="600">10 min</button>
+        <button data-t="3600">1 h</button>
+      </div>
+      <div class="row">
+        <label for="exposure">Exposure</label><input id="exposure" type="range" min="-3" max="3" step="0.05" value="0" />
+      </div>
+      <div class="row">
+        <label for="reduced">Flash</label><input id="reduced" type="checkbox" /><span>reduced flash</span>
+      </div>
+      <div id="active"></div>
+      <div id="stats"></div>
+    </div>
+    <pre id="errors"></pre>
+    <script type="module" src="./effects.ts"></script>
+  </body>
+</html>

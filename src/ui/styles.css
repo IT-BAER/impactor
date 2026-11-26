@@ -448,3 +448,10 @@
     border-color: CanvasText;
   }
 }
+
+.ui-global {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+}
