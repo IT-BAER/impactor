@@ -170,6 +170,7 @@
 
 .ui-root a.ui-link {
   display: inline-block;
+  font: inherit;
   color: var(--ui-text);
   text-decoration: none;
 }

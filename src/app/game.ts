@@ -473,7 +473,11 @@ export async function startGame(app: HTMLElement): Promise<void> {
   const shareState = () => (target ? { scenario: buildScenario(target), epochMs } : null)
   const topbar = createTopBar(top, {
     initial: { epochMs, quality, units, muted, reducedFlash },
-    links: [{ text: 'Methods', href: `${import.meta.env.BASE_URL}methods.html`, newTab: true }],
+    links: [
+      { text: 'Methods', href: `${import.meta.env.BASE_URL}methods.html`, newTab: true },
+      { text: 'Buy me a coffee', href: 'https://buymeacoffee.com/itbaer', newTab: true },
+      { text: 'PayPal', href: 'https://www.paypal.com/donate/?hosted_button_id=5XXRC7THMTRRS', newTab: true },
+    ],
     onEpochChange: (ms) => {
       epochMs = ms
       if (!active) globe.setDate(ms)
