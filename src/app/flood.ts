@@ -1,7 +1,7 @@
 import type { FloodJob, FloodResult, GeoGrid, GlobeApi } from '../contracts'
 import type { ElevationService } from '../data/elevation'
 import type { GpuWaveSimulation } from '../ocean'
-import type { FloodRunInput } from '../ocean/flood/job'
+import { floodSurfaceM, type FloodRunInput } from '../ocean/flood/job'
 import type { FloodWorkerReply } from '../ocean/flood/worker'
 import type { CoastProbe } from './coasts'
 import { type FloodBox, floodBoxes, FLOOD_CELL_DEG } from './floodPlan'
@@ -25,6 +25,8 @@ const WINDOW_S = 3600
 export interface FloodCoast {
   job: FloodJob
   result: FloodResult
+  /** Max water surface elevation per cell of result.depth (m), for the overlay's shoreline; null if unknown. */
+  surfaceM: Float32Array | null
 }
 
 export interface FloodStatus {
@@ -57,13 +59,15 @@ interface Candidate {
   peakM: number
   state: 'recording' | 'queued' | 'running' | 'done' | 'skipped' | 'failed'
   series: { timesS: Float64Array; etaM: Float32Array } | null
+  /** Copy of the fine elevation sent to the worker (its buffer is transferred). */
+  bedM: Float32Array | null
 }
 
 export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: ElevationService, coastal: CoastProbe[]): FloodRun {
   const boxes = floodBoxes(source.grid, coastal, MAX_CANDIDATES, MAX_PROBES_PER_BOX)
   let offset = 0
   const cands: Candidate[] = boxes.map((box) => {
-    const c: Candidate = { box, offset, arrivalS: null, peakM: 0, state: 'recording', series: null }
+    const c: Candidate = { box, offset, arrivalS: null, peakM: 0, state: 'recording', series: null, bedM: null }
     offset += box.probes.length
     return c
   })
@@ -133,10 +137,12 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
   const finish = (c: Candidate, result: FloodResult | null) => {
     c.state = result ? 'done' : 'failed'
     c.series = null
+    const bed = c.bedM
+    c.bedM = null
     running = null
     if (!result) return
-    done.push({ job: c.box, result })
-    globe.setFloodOverlays(done.map((d) => ({ depth: d.result.depth })))
+    done.push({ job: c.box, result, surfaceM: bed ? floodSurfaceM(bed, result.depth.data) : null })
+    globe.setFloodOverlays(done.map((d) => (d.surfaceM ? { depth: d.result.depth, surfaceM: d.surfaceM } : { depth: d.result.depth })))
   }
 
   const launch = async (c: Candidate) => {
@@ -148,6 +154,7 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
     try {
       const elev = await elevation.coastGrid(c.box.bounds, FLOOD_CELL_DEG)
       if (disposed) return
+      c.bedM = Float32Array.from(elev.data)
       const input: FloodRunInput = { id: c.box.id, elevation: elev, forcing: { probes: c.box.probes, ...c.series! }, startS, endS }
       worker ??= createWorker()
       worker.postMessage(input, [elev.data.buffer, input.forcing.timesS.buffer, input.forcing.etaM.buffer])

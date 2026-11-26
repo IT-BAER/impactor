@@ -21,7 +21,7 @@ import {
 } from '@takram/three-atmosphere'
 import { common, definitions, runtime } from '@takram/three-atmosphere/shaders/bruneton'
 import { resolveIncludes } from '@takram/three-geospatial'
-import type { FloodOverlay } from '../contracts'
+import { MAX_FLOOD_OVERLAYS, oceanFilterGlsl } from './oceanFilter'
 import { MAX_SCARS, RIM_FALLOFF_LIMIT } from './scar'
 
 /** Uniform objects shared by every tile material (one instance, referenced by all). */
@@ -45,42 +45,17 @@ export function createSharedTileUniforms(atmosphere = AtmosphereParameters.DEFAU
     uOceanEta: new Uniform<Texture | null>(null),
     uOceanMax: new Uniform<Texture | null>(null),
     uOceanBounds: new Uniform(new Vector4()),
-    // Flood overlay: byte atlas of log depth (0 = dry), per box bounds in degrees and slot in atlas texels.
+    // Flood overlay: RG float atlas (r = max water surface m or depth, g = wet), per box bounds in degrees, slot in
+    // atlas texels, and 1 where r is the water surface (else the depth).
     uFloodCount: new Uniform(0),
     uFloodAtlas: new Uniform<Texture | null>(null),
     uFloodBounds: new Uniform(Array.from({ length: MAX_FLOOD_OVERLAYS }, () => new Vector4())),
     uFloodSlot: new Uniform(Array.from({ length: MAX_FLOOD_OVERLAYS }, () => new Vector4())),
+    uFloodSurface: new Uniform(Array.from({ length: MAX_FLOOD_OVERLAYS }, () => 0)),
   }
 }
 
-export const MAX_FLOOD_OVERLAYS = 12
-/** Atlas byte b > 0 encodes depth FLOOD_MIN_M * (FLOOD_MAX_M / FLOOD_MIN_M) ^ ((b - 1) / 254). */
-export const FLOOD_MIN_M = 0.1
-export const FLOOD_MAX_M = 20
-const FLOOD_SLOT = 256
-const FLOOD_ATLAS_COLS = 4
-
-/** Packs flood grids into slots of a byte atlas (row 0 = north at the slot's first texel row). */
-export function packFloodAtlas(overlays: readonly FloodOverlay[]): { data: Uint8Array; width: number; height: number; slots: [number, number, number, number][] } {
-  if (overlays.length > MAX_FLOOD_OVERLAYS) throw new RangeError(`at most ${MAX_FLOOD_OVERLAYS} flood overlays`)
-  const width = FLOOD_SLOT * FLOOD_ATLAS_COLS
-  const height = FLOOD_SLOT * Math.max(1, Math.ceil(overlays.length / FLOOD_ATLAS_COLS))
-  const data = new Uint8Array(width * height)
-  const scale = 254 / Math.log(FLOOD_MAX_M / FLOOD_MIN_M)
-  const slots = overlays.map(({ depth: g }, k): [number, number, number, number] => {
-    if (g.width > FLOOD_SLOT || g.height > FLOOD_SLOT || g.data.length !== g.width * g.height) throw new RangeError('flood overlay grid must be at most 256 x 256')
-    const x0 = (k % FLOOD_ATLAS_COLS) * FLOOD_SLOT
-    const y0 = Math.floor(k / FLOOD_ATLAS_COLS) * FLOOD_SLOT
-    for (let j = 0; j < g.height; j++) {
-      for (let i = 0; i < g.width; i++) {
-        const d = g.data[j * g.width + i]!
-        if (d >= FLOOD_MIN_M) data[(y0 + j) * width + x0 + i] = 1 + Math.round(Math.min(254, Math.log(d / FLOOD_MIN_M) * scale))
-      }
-    }
-    return [x0, y0, g.width, g.height]
-  })
-  return { data, width, height, slots }
-}
+export { MAX_FLOOD_OVERLAYS, packFloodAtlas } from './oceanFilter'
 
 /** Bruneton atmosphere uniforms and functions for fragment shaders that use the shared uniforms. */
 export const brunetonHeader = /* glsl */ `
@@ -211,25 +186,7 @@ uniform sampler2D uOceanEta;
 uniform sampler2D uOceanMax;
 uniform vec4 uOceanBounds;
 
-// Bilinear over texel centres with texelFetch; solver float textures use NearestFilter.
-float oceanSample(sampler2D tex, int channel, vec2 uv) {
-  ivec2 size = textureSize(tex, 0);
-  vec2 p = uv * vec2(size) - 0.5;
-  ivec2 i0 = ivec2(floor(p));
-  vec2 f = p - vec2(i0);
-  ivec2 hi = size - 1;
-  ivec2 a = clamp(i0, ivec2(0), hi);
-  ivec2 b = clamp(i0 + 1, ivec2(0), hi);
-  vec4 t00 = texelFetch(tex, a, 0);
-  vec4 t10 = texelFetch(tex, ivec2(b.x, a.y), 0);
-  vec4 t01 = texelFetch(tex, ivec2(a.x, b.y), 0);
-  vec4 t11 = texelFetch(tex, b, 0);
-  float v00 = channel == 1 ? t00.g : t00.r;
-  float v10 = channel == 1 ? t10.g : t10.r;
-  float v01 = channel == 1 ? t01.g : t01.r;
-  float v11 = channel == 1 ? t11.g : t11.r;
-  return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
-}
+${oceanFilterGlsl}
 
 // Overlay uv (row 0 = north) or a negative value outside the bounds.
 vec2 oceanUv(float latDeg, float lonDeg) {
@@ -244,9 +201,12 @@ uniform sampler2D uFloodAtlas;
 uniform vec4 uFloodBounds[MAX_FLOODS];
 uniform vec4 uFloodSlot[MAX_FLOODS];
 
-// Encoded flood byte (0..1, 0 = dry) at a point; max over overlapping boxes. Slots are clamped to avoid atlas bleed.
-float floodAt(float latDeg, float lonDeg) {
-  float v = 0.0;
+uniform float uFloodSurface[MAX_FLOODS];
+
+// Flood water depth (m) at a point against the terrain height h, max over overlapping boxes, and the coverage of
+// wet cells (0..1). Boxes with a water surface give surface - h, so the shoreline follows the fine terrain.
+vec2 floodAt(float latDeg, float lonDeg, float h) {
+  vec2 best = vec2(-1e9, 0.0);
   vec2 size = vec2(textureSize(uFloodAtlas, 0));
   for (int i = 0; i < MAX_FLOODS; ++i) {
     if (i >= uFloodCount) break;
@@ -254,10 +214,13 @@ float floodAt(float latDeg, float lonDeg) {
     vec2 uv = vec2((lonDeg - b.x) / (b.z - b.x), (b.w - latDeg) / (b.w - b.y));
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) continue;
     vec4 s = uFloodSlot[i];
-    vec2 px = clamp(s.xy + uv * s.zw, s.xy + 0.5, s.xy + s.zw - 0.5);
-    v = max(v, texture(uFloodAtlas, px / size).r);
+    ivec2 lo = ivec2(s.xy);
+    vec4 r = maskedBspline(uFloodAtlas, s.xy + uv * s.zw, lo, lo + ivec2(s.zw) - 1, false, vec4(1, 0, 0, 0), vec4(0, 1, 0, 0));
+    if (r.w <= 0.0) continue;
+    float d = uFloodSurface[i] > 0.5 ? r.x - h : r.x;
+    if (d > best.x) best = vec2(d, r.w);
   }
-  return v;
+  return best;
 }
 
 vec3 oceanMaxRamp(float t) {
@@ -371,44 +334,50 @@ void main() {
   float bluish = smoothstep(-0.03, 0.06, srgb.b - max(srgb.r, srgb.g * 0.85));
   float water = hWater * clamp(dark * (0.45 + bluish), 0.0, 1.0);
 
-  // Tsunami overlay, only where the terrain is at or below sea level.
+  // Pixel footprint (m) for the wave tilt fade; derivatives are taken here, in uniform control flow.
+  float footprintM = length(fwidth(vLocal));
+
+  // Tsunami overlay, only where the terrain is at or below sea level. Masked B-spline over the solver cells: smooth
+  // slopes at any zoom, and land cells of the wave grid drop out instead of pulling the surface to 0.
   vec3 oceanTilt = vec3(0.0);
   vec3 oceanNight = vec3(0.0);
   if (uOceanMode > 0 && hWater > 0.0) {
     float lon = uBounds.x + vUv.x * (uBounds.z - uBounds.x);
     vec2 ouv = oceanUv(degrees(lat), degrees(lon));
     if (ouv.x >= 0.0) {
+      ivec2 osize = textureSize(uOceanEta, 0);
+      bool periodic = uOceanBounds.z - uOceanBounds.x > 359.99;
+      vec2 oxy = ouv * vec2(osize);
       if (uOceanMode == 1) {
-        vec2 texel = 1.0 / vec2(textureSize(uOceanEta, 0));
-        float eta = oceanSample(uOceanEta, 0, ouv);
-        float eE = oceanSample(uOceanEta, 0, ouv + vec2(texel.x, 0.0));
-        float eW = oceanSample(uOceanEta, 0, ouv - vec2(texel.x, 0.0));
-        float eN = oceanSample(uOceanEta, 0, ouv - vec2(0.0, texel.y));
-        float eS = oceanSample(uOceanEta, 0, ouv + vec2(0.0, texel.y));
-        float ex = eE - eW;
-        float ey = eN - eS;
-        float amp = max(max(abs(eta), max(abs(eE), abs(eW))), max(abs(eN), abs(eS)));
-        float dxM = 2.0 * texel.x * radians(uOceanBounds.z - uOceanBounds.x) * 6.371e6 * max(cos(lat), 0.05);
-        float dyM = 2.0 * texel.y * radians(uOceanBounds.w - uOceanBounds.y) * 6.371e6;
-        vec2 slope = vec2(ex / dxM, ey / dyM);
+        vec4 s = maskedBspline(uOceanEta, oxy, ivec2(0), osize - 1, periodic, vec4(1, 0, 0, 0), vec4(0, 0, 0, 1));
+        float cover = smoothstep(0.15, 0.5, s.w) * hWater;
+        float eta = s.x;
+        float dxM = radians((uOceanBounds.z - uOceanBounds.x) / float(osize.x)) * 6.371e6 * max(cos(lat), 0.05);
+        float dyM = radians((uOceanBounds.w - uOceanBounds.y) / float(osize.y)) * 6.371e6;
+        // Rows grow southward, so the north slope is minus the row derivative.
+        vec2 slope = vec2(s.y / dxM, -s.z / dyM);
         vec3 east = normalize(vec3(-up.y, up.x, 0.0) + vec3(1e-9, 0.0, 0.0));
         vec3 north = cross(up, east);
         // Real tsunami slopes are ~1e-5; exaggerated so the wave reads in the glint and shading.
         oceanTilt = -(east * slope.x + north * slope.y) * 3000.0;
-        float tl = length(oceanTilt);
-        if (tl > 0.6) oceanTilt *= 0.6 / tl;
-        // Centimetre solver noise would read as ripples after the exaggeration; only real wave crests tilt.
-        oceanTilt *= hWater * smoothstep(0.03, 0.25, amp);
-        float tint = smoothstep(0.05, 1.5, abs(eta)) * hWater * 0.5;
+        // Soft limit near 0.15 (about 8 degrees): a hard cap saturates every pixel near islands, and the glint
+        // then sweeps fan shapes as the slope direction turns.
+        oceanTilt *= 0.15 / (0.15 + length(oceanTilt));
+        // Centimetre solver noise would read as ripples after the exaggeration; only real waves tilt. Once a pixel
+        // spans wave cells the tilt pattern would alias, so it fades with the footprint.
+        // Gate on a local envelope (eta and its per-cell slope), not on eta alone, so zero crossings stay tilted.
+        float amp = length(s.xyz);
+        oceanTilt *= cover * smoothstep(0.03, 0.25, amp) * tiltFootprintFade(footprintM / min(dxM, dyM));
+        float tint = smoothstep(0.05, 1.5, abs(eta)) * cover * 0.5;
+        // No foam here: a tsunami only breaks in the last metres of depth, far below the solver cell size; the
+        // flood layer carries the onshore water.
         albedo = mix(albedo, eta > 0.0 ? vec3(0.06, 0.10, 0.16) : vec3(0.004, 0.008, 0.016), tint);
-        float foam = smoothstep(3e-4, 2e-3, length(slope)) * smoothstep(0.2, 1.0, eta) * hWater;
-        albedo = mix(albedo, vec3(0.7), foam * 0.8);
-        water *= 1.0 - foam;
       } else {
-        float m = oceanSample(uOceanMax, 1, ouv);
+        vec4 s = maskedBspline(uOceanMax, oxy, ivec2(0), osize - 1, periodic, vec4(0, 1, 0, 0), vec4(0, 0, 0, 1));
+        float m = s.x;
         // Log ramp from 0.01 m to 30 m.
         float t = clamp((log(max(m, 1e-4)) / log(10.0) + 2.0) / 3.4771, 0.0, 1.0);
-        float a = 0.6 * smoothstep(0.008, 0.012, m) * hWater;
+        float a = 0.6 * smoothstep(0.008, 0.012, m) * hWater * smoothstep(0.15, 0.5, s.w);
         vec3 ramp = srgbToLinear(oceanMaxRamp(t));
         albedo = mix(albedo, ramp, a);
         water *= 1.0 - a;
@@ -417,16 +386,21 @@ void main() {
     }
   }
 
-  // Flood overlay: muted blue, darker with depth; matte (no glint), dim at night.
+  // Flood overlay: water surface from the flood run against the fine terrain, so the wet/dry line follows the
+  // terrain; anti-aliased over one pixel. Shallow sheets darken the wet ground, deeper water turns to turbid,
+  // sediment-laden water (1/e transmission per ~0.8 m), with the sky reflection and glint of open water.
   if (uFloodCount > 0) {
-    float fv = floodAt(degrees(lat), degrees(uBounds.x + vUv.x * (uBounds.z - uBounds.x)));
-    float fa = smoothstep(0.5 / 255.0, 2.0 / 255.0, fv);
-    if (fa > 0.0) {
-      float ft = clamp((fv * 255.0 - 1.0) / 254.0, 0.0, 1.0);
-      vec3 fc = srgbToLinear(mix(vec3(0.32, 0.48, 0.70), vec3(0.10, 0.20, 0.38), ft));
-      float fAlpha = fa * mix(0.75, 0.9, ft);
-      albedo = mix(albedo, fc, fAlpha);
-      oceanNight += fc * fAlpha;
+    vec2 fl = floodAt(degrees(lat), degrees(uBounds.x + vUv.x * (uBounds.z - uBounds.x)), vHeight);
+    float fd = clamp(fl.x, -5.0, 50.0);
+    float aa = max(fwidth(fd), 1e-3);
+    float wet = clamp((fd - 0.05) / aa + 0.5, 0.0, 1.0) * smoothstep(0.1, 0.45, fl.y) * (1.0 - hWater);
+    if (wet > 0.0) {
+      float dd = max(fd, 0.0);
+      vec3 turbid = vec3(0.050, 0.052, 0.042);
+      vec3 fc = mix(turbid, albedo * 0.55, exp(-dd / 0.8));
+      albedo = mix(albedo, fc, wet);
+      water = max(water, wet * smoothstep(0.02, 0.4, dd));
+      oceanNight += fc * wet;
     }
   }
 

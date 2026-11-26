@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { GeoGrid } from '../../contracts/ocean'
-import { runFlood, seaMask } from './job'
+import { floodSurfaceM, runFlood, seaMask } from './job'
 
 // 60 x 40 cells of 30" at 36 N: sea 30 m deep in the west, beach 1:300 rising to +20 m, a closed hollow inland.
 function coast(): GeoGrid {
@@ -50,5 +50,15 @@ describe('flood job', () => {
 
   it('rejects malformed forcing', () => {
     expect(() => runFlood({ id: 'c', elevation: coast(), forcing: { probes: [], timesS: new Float64Array(0), etaM: new Float32Array(0) }, startS: 0, endS: 1 })).toThrow(RangeError)
+  })
+})
+
+describe('floodSurfaceM', () => {
+  it('is bed plus max depth on flooded cells and 0 elsewhere', () => {
+    const s = floodSurfaceM(Float32Array.from([2, -3, 5, 1]), Float32Array.from([1.5, 0, 0, 0.4]))
+    expect(Array.from(s)).toEqual([3.5, 0, 0, 1.4].map((v) => Math.fround(v)))
+  })
+  it('rejects grids of different size', () => {
+    expect(() => floodSurfaceM(new Float32Array(3), new Float32Array(4))).toThrow(RangeError)
   })
 })

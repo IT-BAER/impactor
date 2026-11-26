@@ -58,6 +58,14 @@ export function seaMask(g: GeoGrid): Uint8Array {
   return sea
 }
 
+/** Max water surface elevation (m) per cell: bed + max depth where flooded, 0 on dry cells. */
+export function floodSurfaceM(bedM: ArrayLike<number>, depthM: ArrayLike<number>): Float32Array {
+  if (bedM.length !== depthM.length) throw new RangeError('bed and depth grids differ in size')
+  const s = new Float32Array(depthM.length)
+  for (let k = 0; k < s.length; k++) if (depthM[k]! > 0) s[k] = bedM[k]! + depthM[k]!
+  return s
+}
+
 export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) => void): FloodResult {
   const g = input.elevation
   const { width: w, height: h } = g

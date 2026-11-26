@@ -12,7 +12,7 @@ precision highp float;
 precision highp int;
 precision highp sampler2D;
 
-// Cell state: r eta, g max eta, b arrival time (-1 = not reached). Texel (i, j) = cell (col i, row j).
+// Cell state: r eta, g max eta, b arrival time (-1 = not reached), a wet flag (static). Texel (i, j) = cell (col i, row j).
 uniform sampler2D uCell;
 // Fluxes: r M at the west face of cell i (i = 0..W), g N at the north face of row j (j = 0..H).
 uniform sampler2D uFlux;
@@ -78,7 +78,7 @@ void main() {
     float frac = clamp((uThreshold - a0) / (abs(next) - a0), 0.0, 1.0);
     arrival = uTime + uDt * frac;
   }
-  outColor = vec4(next, maxEta, arrival, 0.0);
+  outColor = vec4(next, maxEta, arrival, 1.0);
 }
 `
 

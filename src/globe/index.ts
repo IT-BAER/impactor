@@ -6,8 +6,8 @@ import {
   AtmosphereParameters,
 } from '@takram/three-atmosphere'
 import { Ellipsoid } from '@takram/three-geospatial'
-import { DataTexture, Group, LinearFilter, Matrix4, PerspectiveCamera, RedFormat, Scene, UnsignedByteType, Vector3, WebGLRenderer } from 'three'
-import type { FloodOverlay, GeoPoint, GlobeApi, ImpactScar, OceanOverlay, QualityPreset } from '../contracts'
+import { DataTexture, FloatType, Group, Matrix4, NearestFilter, PerspectiveCamera, RGFormat, Scene, Vector3, WebGLRenderer } from 'three'
+import type { GeoPoint, GlobeApi, ImpactScar, OceanOverlay, QualityPreset } from '../contracts'
 import { AtmosphereRig, type AtmosphereQuality } from './atmosphere'
 import { cloudFades } from './cloudFade'
 import type { ExposureReadout } from './exposure'
@@ -16,7 +16,8 @@ import { GlobeControls, setLookAt } from './controls'
 import { DEG, ecefToGeodetic, enuBasis, geodeticToEcef } from './ellipsoid'
 import { pickSurface, screenRay } from './picking'
 import { MAX_SCARS } from './scar'
-import { createSharedTileUniforms, packFloodAtlas } from './tileMaterial'
+import { packFloodAtlas, type FloodSurfaceOverlay } from './oceanFilter'
+import { createSharedTileUniforms } from './tileMaterial'
 import { TileManager, type TileQualitySettings, type TileStats } from './tileManager'
 
 export { globeAttributions } from './sources'
@@ -273,21 +274,23 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
       // Solver packing: eta in r of etaTexture, running max in g of maxEtaTexture.
       shared.uOceanMode.value = overlay.mode === 'max' ? 2 : 1
     },
-    setFloodOverlays(overlays: readonly FloodOverlay[]) {
+    // Overlays may carry surfaceM (max water surface per cell); the shader then follows the fine terrain.
+    setFloodOverlays(overlays: readonly FloodSurfaceOverlay[]) {
       floodAtlas?.dispose()
       floodAtlas = null
       shared.uFloodCount.value = 0
       shared.uFloodAtlas.value = null
       if (!overlays.length) return
       const atlas = packFloodAtlas(overlays)
-      floodAtlas = new DataTexture(atlas.data, atlas.width, atlas.height, RedFormat, UnsignedByteType)
-      floodAtlas.minFilter = LinearFilter
-      floodAtlas.magFilter = LinearFilter
-      floodAtlas.unpackAlignment = 1
+      // Sampled with texelFetch (masked B-spline in the shader), so no float filtering is needed.
+      floodAtlas = new DataTexture(atlas.data, atlas.width, atlas.height, RGFormat, FloatType)
+      floodAtlas.minFilter = NearestFilter
+      floodAtlas.magFilter = NearestFilter
       floodAtlas.needsUpdate = true
       overlays.forEach(({ depth: d }, k) => {
         shared.uFloodBounds.value[k]!.set(d.westDeg, d.southDeg, d.eastDeg, d.northDeg)
         shared.uFloodSlot.value[k]!.set(...atlas.slots[k]!)
+        shared.uFloodSurface.value[k] = atlas.surface[k] ? 1 : 0
       })
       shared.uFloodAtlas.value = floodAtlas
       shared.uFloodCount.value = overlays.length

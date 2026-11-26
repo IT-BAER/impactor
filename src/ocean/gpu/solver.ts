@@ -29,7 +29,8 @@ export interface GpuWaveSimulation extends WaveSimulation {
   readonly stepCount: number
   /**
    * Packed state of the current step: r = eta (m), g = running max eta (m), b = arrival (s, -1 =
-   * not reached). RGBA FloatType, NearestFilter; texel (i, j) = grid col i, row j (row 0 = north).
+   * not reached), a = 1 on wet cells, 0 on walls (land). RGBA FloatType, NearestFilter; texel (i, j) = grid col i,
+   * row j (row 0 = north).
    * The texture object alternates every step: read the getter each frame.
    */
   readonly etaTexture: Texture
@@ -136,6 +137,7 @@ class GpuSimulation implements GpuWaveSimulation {
       init[4 * k] = e
       init[4 * k + 1] = e
       init[4 * k + 2] = s.wet[k] && Math.abs(e) > s.arrivalThresholdM ? 0 : -1
+      init[4 * k + 3] = s.wet[k]!
     }
     this.staticTex = dataTexture(stat, w, h)
     const rows = new Float32Array((h + 1) * 4)
