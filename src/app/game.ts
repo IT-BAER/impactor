@@ -21,7 +21,7 @@ import { createResultsPanel } from '../ui/panels/results'
 import { createTimelineBar } from '../ui/panels/timeline'
 import { createTopBar } from '../ui/panels/topbar'
 import { gpuName, initialQuality, QualityGovernor, readStoredQuality, storeQuality } from './autoQuality'
-import { framingRangeM, simulationWindowS } from './director'
+import { framingRangeM, framingView, simulationWindowS } from './director'
 import { createTargetMarker } from './marker'
 import { startTsunami, type TsunamiRun } from './tsunami'
 import { createPathLine } from './pathLine'
@@ -295,7 +295,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
     const point = target
     stopVisual()
     clock.pause()
-    await globe.flyTo(point, framingRangeM(result), 2.5)
+    await globe.flyTo(point, framingRangeM(result), 2.5, framingView(result))
     if (gen !== launchGen) return
     const { startS, endS } = simulationWindowS(result)
     clock.setRange(startS, endS)
@@ -508,8 +508,31 @@ export async function startGame(app: HTMLElement): Promise<void> {
     marker.update()
   })
 
+  // Dev captures: ?<share state>&autolaunch=1[&seek=<tS>] launches at once and optionally pauses at tS.
+  const dev = import.meta.env.DEV ? new URLSearchParams(location.search) : null
+  if (import.meta.env.DEV) {
+    Object.assign(window, {
+      __impactor: { globe, clock, physics, launch, get current() { return current }, get active() { return active }, get target() { return target } },
+    })
+  }
+
   params.setWaterDepth(null)
-  if (sharedState && target) {
+  if (sharedState && target && dev?.get('autolaunch') === '1') {
+    const seek = dev.get('seek')
+    void setTarget(target).then(async () => {
+      await launch()
+      if (seek !== null && Number.isFinite(Number(seek))) {
+        const goal = Number(seek)
+        // Run up to the frame instead of jumping, so solver and effects state are consistent.
+        while (clock.tS < goal && active) await new Promise((r) => requestAnimationFrame(r))
+        clock.pause()
+        clock.seek(goal)
+        Object.assign(window, { __impactorReady: true })
+      } else {
+        Object.assign(window, { __impactorReady: true })
+      }
+    })
+  } else if (sharedState && target) {
     void setTarget(target)
     const cam = sharedState.camera
     void globe.flyTo(cam?.point ?? target, cam?.rangeM ?? 2e6, 2)

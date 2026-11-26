@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ImpactResult } from '../contracts'
 import { fixtureResult } from '../ui/fixtures'
-import { framingRangeM, simulationWindowS } from './director'
+import { framingRangeM, framingView, simulationWindowS } from './director'
 
 const q = (value: number) => ({ value, unit: 'm' as const, source: { id: 't' } })
 const variant = (patch: Partial<ImpactResult>): ImpactResult => ({ ...fixtureResult, ...patch })
@@ -40,5 +40,19 @@ describe('simulationWindowS', () => {
     const r = variant({ entry: { ...fixtureResult.entry, profile: [{ tS: -9, altitudeM: 1e5, velocityMS: 2e4, diameterM: 100, energyLossJPerM: 0 }] } })
     expect(simulationWindowS(r)).toEqual({ startS: -11, endS: 86400 })
     expect(simulationWindowS(variant({ tsunami: null })).endS).toBe(21600)
+  })
+})
+
+describe('framingView', () => {
+  it('looks across the path at half the burst height for an airburst', () => {
+    const r = variant({ regime: 'airburst', crater: null, fireball: null, entry: { ...fixtureResult.entry, airburstAltitudeM: q(8000) } })
+    expect(framingView(r)).toEqual({ headingDeg: 0, pitchDeg: -15, targetHeightM: 4000 })
+  })
+
+  it('has no side view at planet scale and steepens for regional events', () => {
+    expect(framingView(variant({ regime: 'planetScale' }))).toBeUndefined()
+    const big = variant({ fireball: { ...fixtureResult.fireball!, radiusM: q(200e3) } })
+    expect(framingView(big)!.pitchDeg).toBe(-45)
+    expect(framingView(big)!.targetHeightM).toBe(20e3)
   })
 })

@@ -225,8 +225,8 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
     sunDirection(target = new Vector3()) {
       return target.copy(sun)
     },
-    flyTo(point: GeoPoint, rangeM: number, durationS: number) {
-      return controls.flyTo(point.latDeg, point.lonDeg, rangeM, durationS)
+    flyTo(point: GeoPoint, rangeM: number, durationS: number, view) {
+      return controls.flyTo(point.latDeg, point.lonDeg, rangeM, durationS, view)
     },
     setUserControl(enabled) {
       controls.setEnabled(enabled)

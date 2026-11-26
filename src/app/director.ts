@@ -34,3 +34,26 @@ export function simulationWindowS(result: ImpactResult): { startS: number; endS:
   const endS = result.tsunami ? 24 * 3600 : 6 * 3600
   return { startS, endS }
 }
+
+export interface FramingView {
+  headingDeg: number
+  pitchDeg: number
+  targetHeightM: number
+}
+
+/** Side view across the entry path, looking slightly down at the main event; planet scale looks straight down. */
+export function framingView(result: ImpactResult): FramingView | undefined {
+  if (result.regime === 'planetScale') return undefined
+  const range = framingRangeM(result)
+  const burst = result.entry.airburstAltitudeM?.value ?? 0
+  const fireball = result.fireball?.radiusM.value ?? 0
+  const targetHeightM = result.regime === 'airburst' ? burst / 2 : Math.min(0.3 * fireball, 20e3)
+  // Shallow look for local events, steeper once the view covers a region.
+  const pitchDeg = -(15 + 30 * smooth((range - 2e5) / 1.8e6))
+  return { headingDeg: (result.scenario.entry.azimuthDeg + 90) % 360, pitchDeg, targetHeightM }
+}
+
+function smooth(x: number): number {
+  const t = clamp(x, 0, 1)
+  return t * t * (3 - 2 * t)
+}

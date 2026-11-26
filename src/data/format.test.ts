@@ -7,6 +7,7 @@ import {
   encodeGridPayload,
   GridEncoding,
   GridFilter,
+  gunzip,
   type GridHeader,
   LogQuantiser,
   logUint16Table,
@@ -25,6 +26,14 @@ const header: GridHeader = {
   scale: 1,
   offset: 0,
 }
+
+describe('gunzip', () => {
+  it('inflates gzip bytes and passes through bytes a server already decompressed', async () => {
+    const raw = new TextEncoder().encode('{"version":1}')
+    expect(await gunzip(gzipSync(raw))).toEqual(raw)
+    expect(await gunzip(raw)).toEqual(raw)
+  })
+})
 
 describe('grid file format', () => {
   it('header round trip', () => {

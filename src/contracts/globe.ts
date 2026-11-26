@@ -32,8 +32,11 @@ export interface GlobeApi {
   enuFrame(point: GeoPoint, target?: Matrix4): Matrix4
   /** Sun direction in world space, unit vector. */
   sunDirection(target?: Vector3): Vector3
-  /** Camera move; resolves when the move ends or another move starts. */
-  flyTo(point: GeoPoint, rangeM: number, durationS: number): Promise<void>
+  /**
+   * Camera move; resolves when the move ends or another move starts. The view sets the end heading
+   * (degrees clockwise from north), pitch (degrees, negative looks down) and a look-at point above the terrain.
+   */
+  flyTo(point: GeoPoint, rangeM: number, durationS: number, view?: { headingDeg?: number; pitchDeg?: number; targetHeightM?: number }): Promise<void>
   /** Free camera on or off; off = a director (the caller) controls the camera. */
   setUserControl(enabled: boolean): void
   /** Called once per frame before rendering with the real elapsed seconds. */

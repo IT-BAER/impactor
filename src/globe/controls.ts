@@ -5,6 +5,13 @@ import { pickSurface, screenRay } from './picking'
 export const MIN_ALTITUDE_ABOVE_TERRAIN = 1500
 export const MAX_ALTITUDE = 25_000_000
 
+/** Optional end view of a flight; defaults: north-up, pitch from range, target on the terrain. */
+export interface FlyView {
+  headingDeg?: number
+  pitchDeg?: number
+  targetHeightM?: number
+}
+
 const v1 = new Vector3()
 const v2 = new Vector3()
 const v3 = new Vector3()
@@ -342,17 +349,17 @@ export class GlobeControls {
     return Math.atan2(-right.dot(vec(north)), right.dot(vec(east)))
   }
 
-  flyTo(latDeg: number, lonDeg: number, rangeM: number, durationS: number): Promise<void> {
+  flyTo(latDeg: number, lonDeg: number, rangeM: number, durationS: number, view: FlyView = {}): Promise<void> {
     this.interrupt()
     this.spinRate = 0
     this.zoomPending = 0
     const lat = latDeg * DEG
     const lon = lonDeg * DEG
-    const target = vec(geodeticToEcef(lat, lon, this.heightAt(lat, lon)))
+    const target = vec(geodeticToEcef(lat, lon, this.heightAt(lat, lon) + (view.targetHeightM ?? 0)))
     const range = MathUtils.clamp(rangeM, MIN_ALTITUDE_ABOVE_TERRAIN * 1.2, MAX_ALTITUDE)
-    const pitch = -(50 + 40 * MathUtils.smoothstep(range, 2e4, 4e5)) * DEG
+    const pitch = view.pitchDeg !== undefined ? view.pitchDeg * DEG : -(50 + 40 * MathUtils.smoothstep(range, 2e4, 4e5)) * DEG
     const start = this.currentLookAt()
-    const end: LookAt = { target, heading: 0, pitch, range }
+    const end: LookAt = { target, heading: (view.headingDeg ?? 0) * DEG, pitch, range }
     if (durationS <= 0) {
       setLookAt(this.camera, end)
       this.clampAltitude()

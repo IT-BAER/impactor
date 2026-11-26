@@ -208,8 +208,14 @@ export class LogQuantiser {
   }
 }
 
-/** Inflates gzip bytes with the platform DecompressionStream (browsers and Node >= 18). */
+/**
+ * Inflates gzip bytes with the platform DecompressionStream (browsers and Node >= 18).
+ * Bytes without the gzip magic are returned as they are: servers that send `.gz` files with
+ * Content-Encoding: gzip make the browser inflate them before they arrive here.
+ */
 export async function gunzip(bytes: Uint8Array | ArrayBuffer): Promise<Uint8Array> {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  if (u8.length < 2 || u8[0] !== 0x1f || u8[1] !== 0x8b) return u8
   const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'))
   return new Uint8Array(await new Response(stream).arrayBuffer())
 }
