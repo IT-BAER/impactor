@@ -160,7 +160,7 @@ export function createObjectCard(container: HTMLElement): { show(o: LibraryObjec
       root.replaceChildren(
         h('h2', { text: o.name }),
         preview.element,
-        credit ? h('p', { class: 'ui-muted app-object-credit' }, 'Model: ', h('a', { href: credit.sourceUrl, target: '_blank', rel: 'noopener', text: credit.credit }), ', public domain') : '',
+        credit ? h('p', { class: 'ui-muted app-object-credit' }, 'Model: ', h('a', { href: credit.sourceUrl, target: '_blank', rel: 'noopener', text: credit.credit }), `, ${credit.licence}`) : '',
         h('p', { class: 'ui-muted app-object-desc', text: o.description }),
         h('dl', { class: 'app-object-facts' }, ...rows.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })])),
         o.verified ? '' : h('p', { class: 'app-object-note', text: 'Some values are engineering estimates; see the sources.' }),

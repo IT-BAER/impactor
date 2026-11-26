@@ -15,9 +15,7 @@
 .app-object-credit {
   margin: -4px 0 8px;
   font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.4;
 }
 
 .app-object-credit a {

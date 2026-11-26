@@ -22,7 +22,7 @@ describe('models.json', () => {
       expect(m.file).toMatch(/^[a-z0-9-]+\.glb$/)
       expect(m.credit.length).toBeGreaterThan(0)
       expect(m.sourceUrl).toMatch(/^https:\/\//)
-      expect(m.licence).toBe('Public domain (NASA)')
+      expect(['Public domain (NASA)', 'CC BY 4.0', 'CC BY 3.0', 'CC BY-SA IGO 3.0', 'CC BY-SA 3.0 FR']).toContain(m.licence)
       expect(Number.isInteger(m.triangles) && m.triangles > 0).toBe(true)
       expect(Number.isInteger(m.bytes) && m.bytes > 0).toBe(true)
     }
