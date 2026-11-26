@@ -35,6 +35,7 @@ export const fixtureResult: ImpactResult = {
     rimHeightM: q(95, 'm'),
     brecciaThicknessM: null,
     meltVolumeM3: q(2.1e7, 'm^3'),
+    formationTimeS: q(13, 's'),
     morphology: 'simple',
     onSeafloor: false,
   },

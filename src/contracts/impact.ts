@@ -41,6 +41,8 @@ export interface WaterResult {
   /** Transient cavity in the water. */
   cavityDiameterM: Quantity
   cavityDepthM: Quantity
+  /** Time to open the transient water cavity. */
+  cavityFormationTimeS: Quantity
 }
 
 export interface CraterResult {
@@ -52,6 +54,8 @@ export interface CraterResult {
   /** Breccia lens thickness for simple craters; null for complex craters. */
   brecciaThicknessM: Quantity | null
   meltVolumeM3: Quantity
+  /** Time to excavate the transient crater. */
+  formationTimeS: Quantity
   morphology: 'simple' | 'complex'
   onSeafloor: boolean
 }

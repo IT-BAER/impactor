@@ -163,6 +163,7 @@ function iron50m(): ImpactResult {
       rimHeightM: q(42, 'm'),
       brecciaThicknessM: q(95, 'm'),
       meltVolumeM3: q(2e5, 'm^3'),
+      formationTimeS: q(8, 's'),
       morphology: 'simple',
       onSeafloor: false,
     },
@@ -202,6 +203,7 @@ function stony1km(waterDepthM: number): ImpactResult {
           seafloorVelocityMS: q(14_000, 'm/s'),
           cavityDiameterM: q(21_000, 'm'),
           cavityDepthM: q(7000, 'm'),
+      cavityFormationTimeS: q(37, 's'),
         }
       : null,
     crater: {
@@ -212,6 +214,7 @@ function stony1km(waterDepthM: number): ImpactResult {
       rimHeightM: q(ocean ? 250 : 340, 'm'),
       brecciaThicknessM: null,
       meltVolumeM3: q(ocean ? 8e9 : 1.5e10, 'm^3'),
+      formationTimeS: q(ocean ? 24 : 28, 's'),
       morphology: 'complex',
       onSeafloor: ocean,
     },
@@ -263,6 +266,7 @@ function chicxulub(): ImpactResult {
       rimHeightM: q(900, 'm'),
       brecciaThicknessM: null,
       meltVolumeM3: q(2e13, 'm^3'),
+      formationTimeS: q(77, 's'),
       morphology: 'complex',
       onSeafloor: false,
     },
