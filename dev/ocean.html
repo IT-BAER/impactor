@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Impactor - ocean solver harness</title>
+    <style>
+      body {
+        margin: 24px;
+        background: #0a0c0f;
+        color: #b8c2cf;
+        font: 300 14px/1.5 system-ui, sans-serif;
+      }
+      h1 {
+        font-weight: 200;
+        font-size: 20px;
+        color: #d5dde7;
+      }
+      .row {
+        display: flex;
+        gap: 24px;
+        flex-wrap: wrap;
+      }
+      figure {
+        margin: 0;
+      }
+      figcaption {
+        color: #7f8b99;
+        margin-bottom: 6px;
+      }
+      canvas {
+        width: 768px;
+        height: 384px;
+        image-rendering: pixelated;
+        border: 1px solid #1c2330;
+      }
+      pre {
+        color: #9fb4cc;
+        background: #10141a;
+        padding: 12px;
+        border: 1px solid #1c2330;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Ocean solver: CPU reference vs GPU</h1>
+    <p id="status">running...</p>
+    <div class="row">
+      <figure><figcaption>CPU eta</figcaption><canvas id="cpu" width="256" height="128"></canvas></figure>
+      <figure><figcaption>GPU eta</figcaption><canvas id="gpu" width="256" height="128"></canvas></figure>
+    </div>
+    <pre id="out"></pre>
+    <script type="module" src="./ocean.ts"></script>
+  </body>
+</html>
