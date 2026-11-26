@@ -1,0 +1,10 @@
+Files in this folder are copied unchanged from npm packages:
+
+stars.bin                      @takram/three-atmosphere 0.19.1 assets/ (MIT licence, Shota Matsuda / Takram).
+                               Star positions, magnitudes and colours derived from the Yale Bright Star Catalog, 5th ed.
+clouds/local_weather.png,
+clouds/shape.bin,
+clouds/shape_detail.bin,
+clouds/turbulence.png          @takram/three-clouds 0.7.6 assets/ (MIT licence, Shota Matsuda / Takram).
+
+Source: https://github.com/takram-design-engineering/three-geospatial

@@ -1,0 +1,318 @@
+import {
+  ShaderMaterial,
+  Uniform,
+  Vector2,
+  Vector3,
+  Vector4,
+  type Data3DTexture,
+  type Texture,
+} from 'three'
+import {
+  AtmosphereParameters,
+  IRRADIANCE_TEXTURE_HEIGHT,
+  IRRADIANCE_TEXTURE_WIDTH,
+  METER_TO_LENGTH_UNIT,
+  SCATTERING_TEXTURE_MU_S_SIZE,
+  SCATTERING_TEXTURE_MU_SIZE,
+  SCATTERING_TEXTURE_NU_SIZE,
+  SCATTERING_TEXTURE_R_SIZE,
+  TRANSMITTANCE_TEXTURE_HEIGHT,
+  TRANSMITTANCE_TEXTURE_WIDTH,
+} from '@takram/three-atmosphere'
+import { common, definitions, runtime } from '@takram/three-atmosphere/shaders/bruneton'
+import { resolveIncludes } from '@takram/three-geospatial'
+import { MAX_SCARS, RIM_FALLOFF_LIMIT } from './scar'
+
+/** Uniform objects shared by every tile material (one instance, referenced by all). */
+export function createSharedTileUniforms(atmosphere = AtmosphereParameters.DEFAULT) {
+  return {
+    sunDirection: new Uniform(new Vector3(1, 0, 0)),
+    altitudeCorrection: new Uniform(new Vector3()),
+    uBlendRange: new Uniform(new Vector2(7e5, 2e6)),
+    uNightIntensity: new Uniform(0.06),
+    uNightAmbient: new Uniform(0.003),
+    ATMOSPHERE: atmosphere.toUniform(),
+    SUN_SPECTRAL_RADIANCE_TO_LUMINANCE: new Uniform(atmosphere.sunRadianceToRelativeLuminance),
+    SKY_SPECTRAL_RADIANCE_TO_LUMINANCE: new Uniform(atmosphere.skyRadianceToRelativeLuminance),
+    transmittance_texture: new Uniform<Texture | null>(null),
+    irradiance_texture: new Uniform<Texture | null>(null),
+    scattering_texture: new Uniform<Data3DTexture | null>(null),
+    single_mie_scattering_texture: new Uniform<Data3DTexture | null>(null),
+    higher_order_scattering_texture: new Uniform<Data3DTexture | null>(null),
+  }
+}
+export type SharedTileUniforms = ReturnType<typeof createSharedTileUniforms>
+
+function perTileUniforms() {
+  return {
+    uTileCenter: new Uniform(new Vector3()),
+    uBounds: new Uniform(new Vector4()),
+    uMorph: new Uniform(1),
+    uEox: new Uniform<Texture | null>(null),
+    uEoxST: new Uniform(new Vector4(1, 1, 0, 0)),
+    uEoxParent: new Uniform<Texture | null>(null),
+    uEoxParentST: new Uniform(new Vector4(1, 1, 0, 0)),
+    uBm: new Uniform<Texture | null>(null),
+    uBmST: new Uniform(new Vector4(1, 1, 0, 0)),
+    uHasBm: new Uniform(0),
+    uNight: new Uniform<Texture | null>(null),
+    uNightST: new Uniform(new Vector4(1, 1, 0, 0)),
+    uHasNight: new Uniform(0),
+    uScarCount: new Uniform(0),
+    uScarPos: new Uniform(Array.from({ length: MAX_SCARS }, () => new Vector3())),
+    uScarUp: new Uniform(Array.from({ length: MAX_SCARS }, () => new Vector3(0, 0, 1))),
+    uScarShape: new Uniform(Array.from({ length: MAX_SCARS }, () => new Vector4())),
+    uScarTint: new Uniform(Array.from({ length: MAX_SCARS }, () => new Vector4())),
+  }
+}
+export type TileUniforms = SharedTileUniforms & ReturnType<typeof perTileUniforms>
+
+const scarGlsl = /* glsl */ `
+uniform int uScarCount;
+uniform vec3 uScarPos[MAX_SCARS];
+uniform vec3 uScarUp[MAX_SCARS];
+uniform vec4 uScarShape[MAX_SCARS]; // craterRadius, depth, rimHeight, unused
+uniform vec4 uScarTint[MAX_SCARS]; // scorchRadius, ejectaRadius, seed, unused
+
+// Same profile as scarProfile() in scar.ts; returns height and slope dh/dr.
+vec2 scarProfile(float r, vec4 s) {
+  float R = s.x;
+  if (R <= 0.0) return vec2(0.0);
+  float q = r / R;
+  if (q <= 1.0) {
+    return vec2(-s.y + (s.y + s.z) * q * q, (s.y + s.z) * 2.0 * q / R);
+  }
+  if (q >= RIM_LIMIT) return vec2(0.0);
+  float t = (q - 1.0) / (RIM_LIMIT - 1.0);
+  float taper = 1.0 - t * t * (3.0 - 2.0 * t);
+  float dTaper = -6.0 * t * (1.0 - t) / (RIM_LIMIT - 1.0);
+  float q3 = 1.0 / (q * q * q);
+  float h = s.z * q3 * taper;
+  float dh = s.z * (-3.0 * q3 / q * taper + q3 * dTaper) / R;
+  return vec2(h, dh);
+}
+`
+
+const vertexShader = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+attribute float terrainHeight;
+attribute vec3 morphDelta;
+uniform float uMorph;
+${scarGlsl}
+varying vec2 vUv;
+varying vec3 vLocal;
+varying vec3 vNormalW;
+varying float vHeight;
+varying vec3 vViewPos;
+
+void main() {
+  vec3 p = position + morphDelta * (1.0 - uMorph);
+  vec3 n = normal;
+  for (int i = 0; i < MAX_SCARS; ++i) {
+    if (i >= uScarCount) break;
+    vec3 up = uScarUp[i];
+    vec3 d = p - uScarPos[i];
+    vec3 hd = d - up * dot(d, up);
+    float r = length(hd);
+    vec2 hp = scarProfile(r, uScarShape[i]);
+    p += up * hp.x;
+    if (r > 1e-3) n = normalize(n - (hd / r) * hp.y);
+  }
+  vUv = uv;
+  vLocal = p;
+  vNormalW = n;
+  vHeight = terrainHeight;
+  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+  vViewPos = mv.xyz;
+  gl_Position = projectionMatrix * mv;
+  #include <logdepthbuf_vertex>
+}
+`
+
+const fragmentShader = resolveIncludes(
+  /* glsl */ `
+precision highp sampler3D;
+#include <common>
+#include <logdepthbuf_pars_fragment>
+
+#include "bruneton/definitions"
+uniform AtmosphereParameters ATMOSPHERE;
+uniform vec3 SUN_SPECTRAL_RADIANCE_TO_LUMINANCE;
+uniform vec3 SKY_SPECTRAL_RADIANCE_TO_LUMINANCE;
+uniform sampler2D transmittance_texture;
+uniform sampler3D scattering_texture;
+uniform sampler2D irradiance_texture;
+uniform sampler3D single_mie_scattering_texture;
+uniform sampler3D higher_order_scattering_texture;
+#include "bruneton/common"
+#include "bruneton/runtime"
+
+uniform vec3 sunDirection;
+uniform vec3 altitudeCorrection;
+uniform vec2 uBlendRange;
+uniform float uNightIntensity;
+uniform float uNightAmbient;
+uniform vec3 uTileCenter;
+uniform vec4 uBounds;
+uniform float uMorph;
+uniform sampler2D uEox;
+uniform vec4 uEoxST;
+uniform sampler2D uEoxParent;
+uniform vec4 uEoxParentST;
+uniform sampler2D uBm;
+uniform vec4 uBmST;
+uniform float uHasBm;
+uniform sampler2D uNight;
+uniform vec4 uNightST;
+uniform float uHasNight;
+${scarGlsl}
+
+varying vec2 vUv;
+varying vec3 vLocal;
+varying vec3 vNormalW;
+varying float vHeight;
+varying vec3 vViewPos;
+
+vec3 srgbToLinear(vec3 c) {
+  return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float valueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash12(i), hash12(i + vec2(1, 0)), f.x), mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), f.x), f.y);
+}
+
+float fbm(vec2 p) {
+  return 0.5 * valueNoise(p) + 0.3 * valueNoise(p * 2.13) + 0.2 * valueNoise(p * 4.37);
+}
+
+void main() {
+  #include <logdepthbuf_fragment>
+
+  vec3 eox = texture(uEox, vUv * uEoxST.xy + uEoxST.zw).rgb;
+  if (uMorph < 1.0) {
+    eox = mix(texture(uEoxParent, vUv * uEoxParentST.xy + uEoxParentST.zw).rgb, eox, uMorph);
+  }
+  float dist = length(vViewPos);
+  float lat = uBounds.w - vUv.y * (uBounds.w - uBounds.y);
+  float mercatorFade = 1.0 - smoothstep(1.4591, 1.4835, abs(lat));
+  float bmWeight = uHasBm * mercatorFade * smoothstep(uBlendRange.x, uBlendRange.y, dist);
+  vec3 bm = texture(uBm, vUv * uBmST.xy + uBmST.zw).rgb;
+  vec3 srgb = mix(eox, bm, bmWeight);
+  vec3 albedo = srgbToLinear(srgb);
+
+  vec3 posW = uTileCenter + vLocal;
+  vec3 up = normalize(posW);
+
+  // Scars: darkened crater floor, scorched disc and a light ejecta blanket.
+  for (int i = 0; i < MAX_SCARS; ++i) {
+    if (i >= uScarCount) break;
+    vec3 sUp = uScarUp[i];
+    vec3 d = vLocal - uScarPos[i];
+    vec3 hd = d - sUp * dot(d, sUp);
+    float r = length(hd);
+    vec4 shape = uScarShape[i];
+    vec4 tint = uScarTint[i];
+    float R = max(shape.x, 1.0);
+    vec3 t1 = normalize(abs(sUp.z) < 0.9 ? cross(sUp, vec3(0, 0, 1)) : cross(sUp, vec3(1, 0, 0)));
+    vec3 t2 = cross(sUp, t1);
+    vec2 pl = vec2(dot(hd, t1), dot(hd, t2));
+    float n = fbm(pl / R * 2.5 + tint.z);
+    if (tint.y > R) {
+      float ej = (1.0 - smoothstep(R, tint.y * (0.8 + 0.4 * n), r)) * smoothstep(R * 0.85, R * 1.05, r);
+      float rays = 0.6 + 0.4 * valueNoise(vec2(atan(pl.y, pl.x) * 9.0 + tint.z, 0.0));
+      albedo = mix(albedo, vec3(0.30, 0.27, 0.24), ej * rays * 0.8);
+    }
+    if (tint.x > 0.0) {
+      float sc = 1.0 - smoothstep(tint.x * 0.6, tint.x * (0.95 + 0.2 * n), r);
+      albedo *= mix(1.0, 0.16 + 0.1 * n, sc);
+    }
+    float bowl = 1.0 - smoothstep(R * 0.9, R, r);
+    albedo = mix(albedo, vec3(0.08, 0.075, 0.07) * (0.8 + 0.4 * n), bowl * 0.85);
+  }
+
+  // Water from elevation (<= 0 m) refined by the imagery colour (dark and bluish).
+  float hWater = 1.0 - smoothstep(-2.0, 6.0, vHeight);
+  float dark = 1.0 - smoothstep(0.3, 0.5, dot(srgb, vec3(0.3, 0.5, 0.2)));
+  float bluish = smoothstep(-0.03, 0.06, srgb.b - max(srgb.r, srgb.g * 0.85));
+  float water = hWater * clamp(dark * (0.45 + bluish), 0.0, 1.0);
+
+  vec3 N = normalize(mix(normalize(vNormalW), up, water));
+  vec3 V = normalize(transpose(mat3(viewMatrix)) * (-vViewPos));
+  vec3 posKm = posW * METER_TO_LENGTH_UNIT + altitudeCorrection * METER_TO_LENGTH_UNIT;
+  vec3 skyIrradiance;
+  vec3 sunIrradiance = GetSunAndSkyIrradiance(posKm, N, sunDirection, skyIrradiance);
+
+  float NoV = max(dot(N, V), 1e-3);
+  float fresnelV = 0.02 + 0.98 * pow(1.0 - NoV, 5.0);
+  vec3 diffuseAlbedo = albedo * (1.0 - water * fresnelV);
+  vec3 radiance = diffuseAlbedo * RECIPROCAL_PI * (sunIrradiance + skyIrradiance);
+
+  if (water > 0.0) {
+    // GGX glint; unresolved waves widen the lobe with the pixel footprint.
+    float rough = mix(0.07, 0.28, smoothstep(2e4, 4e6, dist));
+    float a2 = rough * rough * rough * rough;
+    vec3 L = sunDirection;
+    vec3 H = normalize(L + V);
+    float NoL = max(dot(N, L), 1e-3);
+    float NoH = max(dot(N, H), 0.0);
+    float VoH = max(dot(V, H), 0.0);
+    float dd = NoH * NoH * (a2 - 1.0) + 1.0;
+    float D = a2 / (PI * dd * dd);
+    float k = rough * rough * 0.5;
+    float G = (NoL / (NoL * (1.0 - k) + k)) * (NoV / (NoV * (1.0 - k) + k));
+    float F = 0.02 + 0.98 * pow(1.0 - VoH, 5.0);
+    vec3 spec = sunIrradiance * (D * G * F / (4.0 * NoL * NoV));
+    vec3 skyReflection = skyIrradiance * RECIPROCAL_PI * fresnelV;
+    radiance += water * (spec + skyReflection);
+  }
+
+  // City lights on the night side (Black Marble: warm bright pixels over a blue moonlit base).
+  float sunUp = dot(up, sunDirection);
+  float night = smoothstep(0.06, -0.14, sunUp);
+  if (night > 0.0) {
+    vec3 nl = texture(uNight, vUv * uNightST.xy + uNightST.zw).rgb;
+    float lightMask = clamp((nl.r - nl.b * 0.85) * 3.5, 0.0, 1.0) * smoothstep(0.08, 0.45, nl.r);
+    vec3 lights = srgbToLinear(nl) * lightMask * uHasNight * mercatorFade;
+    radiance += night * (lights * uNightIntensity * (1.0 - water) + albedo * uNightAmbient);
+  }
+
+  gl_FragColor = vec4(radiance, 1.0);
+}
+`,
+  { bruneton: { common, definitions, runtime } },
+)
+
+export function createTileMaterial(shared: SharedTileUniforms): ShaderMaterial & { uniforms: TileUniforms } {
+  const material = new ShaderMaterial({
+    name: 'GlobeTileMaterial',
+    vertexShader,
+    fragmentShader,
+    uniforms: { ...shared, ...perTileUniforms() },
+    defines: {
+      TRANSMITTANCE_TEXTURE_WIDTH: TRANSMITTANCE_TEXTURE_WIDTH.toFixed(0),
+      TRANSMITTANCE_TEXTURE_HEIGHT: TRANSMITTANCE_TEXTURE_HEIGHT.toFixed(0),
+      SCATTERING_TEXTURE_R_SIZE: SCATTERING_TEXTURE_R_SIZE.toFixed(0),
+      SCATTERING_TEXTURE_MU_SIZE: SCATTERING_TEXTURE_MU_SIZE.toFixed(0),
+      SCATTERING_TEXTURE_MU_S_SIZE: SCATTERING_TEXTURE_MU_S_SIZE.toFixed(0),
+      SCATTERING_TEXTURE_NU_SIZE: SCATTERING_TEXTURE_NU_SIZE.toFixed(0),
+      IRRADIANCE_TEXTURE_WIDTH: IRRADIANCE_TEXTURE_WIDTH.toFixed(0),
+      IRRADIANCE_TEXTURE_HEIGHT: IRRADIANCE_TEXTURE_HEIGHT.toFixed(0),
+      METER_TO_LENGTH_UNIT: METER_TO_LENGTH_UNIT.toFixed(7),
+      COMBINED_SCATTERING_TEXTURES: '1',
+      MAX_SCARS: String(MAX_SCARS),
+      RIM_LIMIT: RIM_FALLOFF_LIMIT.toFixed(1),
+    },
+    toneMapped: false,
+  })
+  return material as ShaderMaterial & { uniforms: TileUniforms }
+}

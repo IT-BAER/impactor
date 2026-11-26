@@ -1,0 +1,164 @@
+import type { GeoPoint, QualityPreset } from '../src/contracts'
+import { createGlobe, globeAttributions, type GlobeInstance } from '../src/globe'
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
+const errorsEl = $<HTMLDivElement>('errors')
+const readout = $<HTMLDivElement>('readout')
+const errorLines: string[] = []
+
+function showError(message: string): void {
+  errorLines.push(`${new Date().toISOString().slice(11, 19)} ${message}`)
+  if (errorLines.length > 60) errorLines.shift()
+  errorsEl.textContent = errorLines.join('\n')
+  errorsEl.style.display = 'block'
+  errorsEl.scrollTop = errorsEl.scrollHeight
+}
+
+window.addEventListener('error', (e) => showError(`error: ${e.message} (${e.filename}:${e.lineno})`))
+window.addEventListener('unhandledrejection', (e) => showError(`unhandled: ${String((e.reason as Error)?.stack ?? e.reason)}`))
+const origError = console.error.bind(console)
+console.error = (...args: unknown[]) => {
+  origError(...args)
+  showError(args.map((a) => (a instanceof Error ? a.message : String(a))).join(' '))
+}
+
+const CITIES: { name: string; point: GeoPoint; range: number }[] = [
+  { name: 'Vienna', point: { latDeg: 48.2082, lonDeg: 16.3738 }, range: 25_000 },
+  { name: 'New York', point: { latDeg: 40.7128, lonDeg: -74.006 }, range: 30_000 },
+  { name: 'Tokyo', point: { latDeg: 35.6762, lonDeg: 139.6503 }, range: 40_000 },
+  { name: 'Rio', point: { latDeg: -22.9068, lonDeg: -43.1729 }, range: 30_000 },
+  { name: 'Cairo', point: { latDeg: 30.0444, lonDeg: 31.2357 }, range: 60_000 },
+  { name: 'Himalaya', point: { latDeg: 27.9881, lonDeg: 86.925 }, range: 45_000 },
+  { name: 'Grand Canyon', point: { latDeg: 36.1069, lonDeg: -112.1129 }, range: 30_000 },
+  { name: 'Barringer', point: { latDeg: 35.0277, lonDeg: -111.0225 }, range: 12_000 },
+]
+
+const dateInput = $<HTMLInputElement>('date')
+const timeInput = $<HTMLInputElement>('time')
+const timeLabel = $<HTMLSpanElement>('timeLabel')
+const qualitySelect = $<HTMLSelectElement>('quality')
+
+function toLocalInput(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 16)
+}
+
+let epochMs = Date.now()
+let lastPick: GeoPoint = { latDeg: 48.2082, lonDeg: 16.3738 }
+let pickText = 'click the globe to pick'
+
+function syncDateUi(): void {
+  dateInput.value = toLocalInput(epochMs)
+  const d = new Date(epochMs)
+  timeInput.value = String(d.getUTCHours() * 60 + d.getUTCMinutes())
+  timeLabel.textContent = d.toISOString().slice(11, 16)
+}
+
+async function main(): Promise<void> {
+  $<HTMLDivElement>('credits').textContent = globeAttributions.slice(0, 4).join(' | ')
+  const quality = (new URLSearchParams(location.search).get('quality') as QualityPreset | null) ?? 'medium'
+  qualitySelect.value = quality
+  syncDateUi()
+  let globe: GlobeInstance
+  try {
+    globe = await createGlobe($('globe'), { quality, epochMs })
+  } catch (e) {
+    showError(`createGlobe failed: ${(e as Error).stack ?? String(e)}`)
+    return
+  }
+  $('globe').addEventListener('globe-error', (e) => showError((e as CustomEvent<string>).detail))
+
+  dateInput.addEventListener('change', () => {
+    const ms = Date.parse(`${dateInput.value}:00Z`)
+    if (Number.isFinite(ms)) {
+      epochMs = ms
+      globe.setDate(epochMs)
+      syncDateUi()
+    }
+  })
+  timeInput.addEventListener('input', () => {
+    const d = new Date(epochMs)
+    const minutes = Number(timeInput.value)
+    epochMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), Math.floor(minutes / 60), minutes % 60)
+    globe.setDate(epochMs)
+    syncDateUi()
+  })
+  qualitySelect.addEventListener('change', () => globe.setQuality(qualitySelect.value as QualityPreset))
+
+  const cities = $<HTMLDivElement>('cities')
+  for (const c of CITIES) {
+    const b = document.createElement('button')
+    b.textContent = c.name
+    b.addEventListener('click', () => {
+      lastPick = c.point
+      void globe.flyTo(c.point, c.range, 5)
+    })
+    cities.appendChild(b)
+  }
+  $('orbit').addEventListener('click', () => void globe.flyTo(lastPick, 1.5e7, 4))
+  $('scar').addEventListener('click', () => {
+    const id = globe.addScar({
+      point: lastPick,
+      craterDiameterM: 4000,
+      craterDepthM: 600,
+      rimHeightM: 180,
+      scorchRadiusM: 14000,
+      ejectaRadiusM: 9000,
+    })
+    console.log('scar', id, lastPick)
+  })
+  $('clearScars').addEventListener('click', () => globe.clearScars())
+
+  let down = { x: 0, y: 0 }
+  globe.canvas.addEventListener('pointerdown', (e) => (down = { x: e.clientX, y: e.clientY }))
+  globe.canvas.addEventListener('pointerup', (e) => {
+    if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return
+    const p = globe.pickGeo(e.clientX, e.clientY)
+    if (p) {
+      lastPick = p
+      pickText = `pick ${p.latDeg.toFixed(5)}, ${p.lonDeg.toFixed(5)}`
+    } else pickText = 'pick: missed the Earth'
+  })
+
+  // FPS: average over 2 s on the page, JSON line to the console every 5 s.
+  let frames = 0
+  let windowStart = performance.now()
+  let fps = 0
+  let lastLog = performance.now()
+  globe.onFrame(() => {
+    frames++
+    const now = performance.now()
+    if (now - windowStart >= 2000) {
+      fps = (frames * 1000) / (now - windowStart)
+      frames = 0
+      windowStart = now
+    }
+    const s = globe.stats()
+    readout.textContent = [
+      `fps ${fps.toFixed(1)} (2 s avg)  ${s.quality}`,
+      `tiles ${s.rendered} drawn, ${s.ready} cached, L${s.maxLevel}`,
+      `loading ${s.loading}, queued ${s.pending}, errors ${s.errors}`,
+      `draw calls ${s.drawCalls}, tris ${(s.triangles / 1000).toFixed(0)}k`,
+      `altitude ${(s.altitudeM / 1000).toFixed(2)} km`,
+      pickText,
+    ].join('\n')
+    if (now - lastLog >= 5000) {
+      lastLog = now
+      console.log(
+        `GLOBE_FPS ${JSON.stringify({
+          fps: Number(fps.toFixed(1)),
+          quality: s.quality,
+          width: globe.canvas.width,
+          height: globe.canvas.height,
+          tiles: s.rendered,
+          drawCalls: s.drawCalls,
+          triangles: s.triangles,
+          altitudeKm: Number((s.altitudeM / 1000).toFixed(2)),
+        })}`,
+      )
+    }
+  })
+  qualitySelect.addEventListener('change', () => (frames = 0))
+  ;(window as unknown as { globe: GlobeInstance }).globe = globe
+}
+
+void main()

@@ -1,0 +1,336 @@
+import {
+  BlendFunction,
+  Effect,
+  EffectComposer,
+  EffectPass,
+  RenderPass,
+  SMAAEffect,
+  SMAAPreset,
+  ToneMappingEffect,
+  ToneMappingMode,
+} from 'postprocessing'
+import {
+  Color,
+  Data3DTexture,
+  HalfFloatType,
+  LinearFilter,
+  LinearMipMapLinearFilter,
+  Matrix4,
+  Mesh,
+  NearestFilter,
+  NoColorSpace,
+  PlaneGeometry,
+  Points,
+  RedFormat,
+  RepeatWrapping,
+  TextureLoader,
+  Uniform,
+  UnsignedByteType,
+  Vector3,
+  type PerspectiveCamera,
+  type Scene,
+  type WebGLProgramParametersWithUniforms,
+  type WebGLRenderer,
+} from 'three'
+import {
+  AerialPerspectiveEffect,
+  PrecomputedTexturesGenerator,
+  SkyLightProbe,
+  SkyMaterial,
+  StarsGeometry,
+  StarsMaterial,
+  SunDirectionalLight,
+  type PrecomputedTextures,
+} from '@takram/three-atmosphere'
+import {
+  CLOUD_SHAPE_DETAIL_TEXTURE_SIZE,
+  CLOUD_SHAPE_TEXTURE_SIZE,
+  CloudsEffect,
+  type CloudsEffectChangeEvent,
+  type CloudsQualityPreset,
+} from '@takram/three-clouds'
+import { DataTextureLoader, parseUint8Array, STBN_TEXTURE_DEPTH, STBN_TEXTURE_HEIGHT, STBN_TEXTURE_WIDTH } from '@takram/three-geospatial'
+import type { SharedTileUniforms } from './tileMaterial'
+
+const ASSETS = `${import.meta.env.BASE_URL}globe/`
+
+/** Linear exposure before tone mapping; radiance is in Takram's relative-luminance units. */
+class ExposureEffect extends Effect {
+  constructor(exposure: number) {
+    super(
+      'ExposureEffect',
+      /* glsl */ `
+uniform float exposure;
+void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
+  outputColor = vec4(inputColor.rgb * exposure, inputColor.a);
+}`,
+      { blendFunction: BlendFunction.NORMAL, uniforms: new Map([['exposure', new Uniform(exposure)]]) },
+    )
+  }
+
+  set exposure(value: number) {
+    ;(this.uniforms.get('exposure') as Uniform<number>).value = value
+  }
+}
+
+/** White-noise stand-in for the STBN texture (the original asset is not redistributable here). */
+function createNoise3D(): Data3DTexture {
+  const n = STBN_TEXTURE_WIDTH * STBN_TEXTURE_HEIGHT * STBN_TEXTURE_DEPTH
+  const data = new Uint8Array(n)
+  let s = 0x9e3779b9
+  for (let i = 0; i < n; i++) {
+    s ^= s << 13
+    s ^= s >>> 17
+    s ^= s << 5
+    data[i] = s & 0xff
+  }
+  const t = new Data3DTexture(data, STBN_TEXTURE_WIDTH, STBN_TEXTURE_HEIGHT, STBN_TEXTURE_DEPTH)
+  t.format = RedFormat
+  t.type = UnsignedByteType
+  t.minFilter = NearestFilter
+  t.magFilter = NearestFilter
+  t.wrapS = t.wrapT = t.wrapR = RepeatWrapping
+  t.needsUpdate = true
+  return t
+}
+
+export interface AtmosphereQuality {
+  clouds: CloudsQualityPreset | null
+  cloudsResolutionScale: number
+  multisampling: number
+  smaa: boolean
+}
+
+/** Sky, stars, effect lights, aerial perspective, clouds and tone mapping in one composer. */
+export class AtmosphereRig {
+  readonly composer: EffectComposer
+  readonly sky: Mesh<PlaneGeometry, SkyMaterial>
+  readonly sunLight: SunDirectionalLight
+  readonly skyLight: SkyLightProbe
+  readonly aerial: AerialPerspectiveEffect
+  private stars: Points<StarsGeometry, StarsMaterial> | null = null
+  private clouds: CloudsEffect | null = null
+  private readonly generator: PrecomputedTexturesGenerator
+  private textures: PrecomputedTextures | null = null
+  private readonly exposure = new ExposureEffect(10)
+  private readonly toneMapping = new ToneMappingEffect({ mode: ToneMappingMode.AGX })
+  private readonly smaa = new SMAAEffect({ preset: SMAAPreset.MEDIUM })
+  private passes: EffectPass[] = []
+  private quality: AtmosphereQuality = { clouds: null, cloudsResolutionScale: 1, multisampling: 0, smaa: true }
+  private readonly onCloudsChange = (event: CloudsEffectChangeEvent): void => {
+    const c = this.clouds
+    if (!c) return
+    if (event.property === 'atmosphereOverlay') this.aerial.overlay = c.atmosphereOverlay
+    if (event.property === 'atmosphereShadow') this.aerial.shadow = c.atmosphereShadow
+    if (event.property === 'atmosphereShadowLength') this.aerial.shadowLength = c.atmosphereShadowLength
+  }
+
+  constructor(
+    private readonly renderer: WebGLRenderer,
+    private readonly scene: Scene,
+    private readonly camera: PerspectiveCamera,
+    private readonly shared: SharedTileUniforms,
+    private readonly onError: (message: string) => void,
+  ) {
+    this.generator = new PrecomputedTexturesGenerator(renderer)
+
+    const skyMaterial = new SkyMaterial({ groundAlbedo: new Color(0.06, 0.08, 0.11) })
+    this.sky = new Mesh(new PlaneGeometry(2, 2), skyMaterial)
+    this.sky.frustumCulled = false
+    this.sky.renderOrder = 1000
+    scene.add(this.sky)
+
+    this.sunLight = new SunDirectionalLight({ distance: 1e5 })
+    this.skyLight = new SkyLightProbe()
+    scene.add(this.sunLight, this.sunLight.target, this.skyLight)
+
+    this.aerial = new AerialPerspectiveEffect(camera, {
+      sunLight: false,
+      skyLight: false,
+      sky: false,
+      transmittance: true,
+      inscatter: true,
+      correctGeometricError: false,
+    })
+
+    this.composer = new EffectComposer(renderer, { frameBufferType: HalfFloatType, multisampling: 0 })
+    this.composer.addPass(new RenderPass(scene, camera))
+  }
+
+  /** Generates the scattering LUTs on the GPU (no download) and loads the star catalogue. */
+  async init(): Promise<void> {
+    const textures = await this.generator.update()
+    this.textures = textures
+    Object.assign(this.sky.material, textures)
+    Object.assign(this.aerial, textures)
+    this.sunLight.transmittanceTexture = textures.transmittanceTexture
+    this.skyLight.irradianceTexture = textures.irradianceTexture
+    const s = this.shared
+    s.transmittance_texture.value = textures.transmittanceTexture
+    s.irradiance_texture.value = textures.irradianceTexture
+    s.scattering_texture.value = textures.scatteringTexture
+    s.higher_order_scattering_texture.value = textures.higherOrderScatteringTexture ?? null
+    if (this.clouds) this.assignCloudTextures(this.clouds)
+    this.rebuildPasses()
+    void this.loadStars()
+  }
+
+  private async loadStars(): Promise<void> {
+    try {
+      const res = await fetch(`${ASSETS}stars.bin`)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const material = new StarsMaterial({ ...this.textures!, pointSize: 1.1, intensity: 1.4 })
+      material.depthWrite = false
+      const base = material.onBeforeCompile.bind(material)
+      // Pin stars to the far plane so any surface depth occludes them.
+      material.onBeforeCompile = (p: WebGLProgramParametersWithUniforms, r: WebGLRenderer) => {
+        base(p, r)
+        p.vertexShader = p.vertexShader.replace('gl_PointSize = pointSize;', 'gl_PointSize = pointSize;\n  gl_Position.z = gl_Position.w;')
+      }
+      material.customProgramCacheKey = () => 'globe-stars-far'
+      const stars = new Points(new StarsGeometry(await res.arrayBuffer()), material)
+      stars.frustumCulled = false
+      stars.renderOrder = 1001
+      this.stars = stars
+      this.scene.add(stars)
+    } catch (e) {
+      this.onError(`stars: ${(e as Error).message}`)
+    }
+  }
+
+  private createClouds(): CloudsEffect {
+    const clouds = new CloudsEffect(this.camera)
+    clouds.coverage = 0.36
+    const loader = new TextureLoader()
+    loader.load(
+      `${ASSETS}clouds/local_weather.png`,
+      (t) => {
+        t.minFilter = LinearMipMapLinearFilter
+        t.magFilter = LinearFilter
+        t.wrapS = t.wrapT = RepeatWrapping
+        t.colorSpace = NoColorSpace
+        t.needsUpdate = true
+        clouds.localWeatherTexture = t
+      },
+      undefined,
+      () => this.onError('clouds: local_weather.png failed'),
+    )
+    loader.load(
+      `${ASSETS}clouds/turbulence.png`,
+      (t) => {
+        t.minFilter = LinearMipMapLinearFilter
+        t.magFilter = LinearFilter
+        t.wrapS = t.wrapT = RepeatWrapping
+        t.colorSpace = NoColorSpace
+        t.needsUpdate = true
+        clouds.turbulenceTexture = t
+      },
+      undefined,
+      () => this.onError('clouds: turbulence.png failed'),
+    )
+    const load3d = (file: string, size: number, assign: (t: Data3DTexture) => void) =>
+      new DataTextureLoader(Data3DTexture, parseUint8Array, {
+        width: size,
+        height: size,
+        depth: size,
+        format: RedFormat,
+        minFilter: LinearFilter,
+        magFilter: LinearFilter,
+        wrapS: RepeatWrapping,
+        wrapT: RepeatWrapping,
+        wrapR: RepeatWrapping,
+        colorSpace: NoColorSpace,
+      }).load(`${ASSETS}clouds/${file}`, assign, undefined, () => this.onError(`clouds: ${file} failed`))
+    load3d('shape.bin', CLOUD_SHAPE_TEXTURE_SIZE, (t) => (clouds.shapeTexture = t))
+    load3d('shape_detail.bin', CLOUD_SHAPE_DETAIL_TEXTURE_SIZE, (t) => (clouds.shapeDetailTexture = t))
+    clouds.stbnTexture = createNoise3D()
+    clouds.events.addEventListener('change', this.onCloudsChange)
+    this.assignCloudTextures(clouds)
+    return clouds
+  }
+
+  private assignCloudTextures(clouds: CloudsEffect): void {
+    const t = this.textures
+    if (!t) return
+    clouds.irradianceTexture = t.irradianceTexture
+    clouds.scatteringTexture = t.scatteringTexture
+    clouds.transmittanceTexture = t.transmittanceTexture
+    clouds.higherOrderScatteringTexture = t.higherOrderScatteringTexture ?? null
+  }
+
+  setQuality(q: AtmosphereQuality): void {
+    this.quality = q
+    if (q.clouds && !this.clouds) this.clouds = this.createClouds()
+    if (this.clouds && q.clouds) {
+      this.clouds.qualityPreset = q.clouds
+      this.clouds.resolutionScale = q.cloudsResolutionScale
+    }
+    this.composer.multisampling = q.multisampling
+    this.rebuildPasses()
+  }
+
+  private rebuildPasses(): void {
+    for (const p of this.passes) {
+      this.composer.removePass(p)
+      p.dispose()
+    }
+    const useClouds = this.quality.clouds != null && this.clouds != null
+    if (useClouds) {
+      this.aerial.overlay = this.clouds!.atmosphereOverlay
+      this.aerial.shadow = this.clouds!.atmosphereShadow
+      this.aerial.shadowLength = this.clouds!.atmosphereShadowLength
+    } else {
+      this.aerial.overlay = null
+      this.aerial.shadow = null
+      this.aerial.shadowLength = null
+    }
+    const atmospherePass = useClouds
+      ? new EffectPass(this.camera, this.clouds!, this.aerial)
+      : new EffectPass(this.camera, this.aerial)
+    const tonePass = new EffectPass(this.camera, this.exposure, this.toneMapping)
+    tonePass.dithering = true
+    this.passes = [atmospherePass, tonePass]
+    if (this.quality.smaa) this.passes.push(new EffectPass(this.camera, this.smaa))
+    for (const p of this.passes) this.composer.addPass(p)
+  }
+
+  /** Per-frame state: sun/moon directions, star orientation and the point lights focus on. */
+  update(sun: Vector3, moon: Vector3, eciToEcef: Matrix4, focus: Vector3): void {
+    const sky = this.sky.material
+    sky.sunDirection.copy(sun)
+    sky.moonDirection.copy(moon)
+    this.aerial.sunDirection.copy(sun)
+    if (this.clouds) this.clouds.sunDirection.copy(sun)
+    if (this.stars) {
+      this.stars.material.sunDirection.copy(sun)
+      this.stars.setRotationFromMatrix(eciToEcef)
+    }
+    if (this.textures) {
+      this.sunLight.sunDirection.copy(sun)
+      this.sunLight.target.position.copy(focus)
+      this.sunLight.update()
+      this.skyLight.sunDirection.copy(sun)
+      this.skyLight.position.copy(focus)
+      this.skyLight.update()
+    }
+  }
+
+  setSize(width: number, height: number): void {
+    this.composer.setSize(width, height, false)
+  }
+
+  render(dt: number): void {
+    this.composer.render(dt)
+  }
+
+  dispose(): void {
+    this.clouds?.events.removeEventListener('change', this.onCloudsChange)
+    this.clouds?.dispose()
+    this.composer.dispose()
+    this.generator.dispose()
+    this.sky.geometry.dispose()
+    this.sky.material.dispose()
+    this.stars?.geometry.dispose()
+    this.stars?.material.dispose()
+  }
+}
