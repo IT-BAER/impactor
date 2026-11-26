@@ -49,6 +49,7 @@ import {
 
 const FADE_S = 0.4
 const MAX_LEVEL = 16
+const TERRAIN_CLEAN_SEA_LEVEL = 11
 
 type TileState = 'idle' | 'loading' | 'loaded' | 'ready' | 'failed'
 
@@ -363,7 +364,10 @@ export class TileManager {
           })
         : Promise.resolve(null)
 
-    const terrainCover = chooseMercatorLevel(b, t.z, Math.max(0, Math.min(TERRAIN_MAX_LEVEL, t.z - 2)), 4)
+    // Terrarium levels 8 to 10 hold positive-height blobs offshore (e.g. 20 to 90 m around the Canaries); from
+    // level 11 on the sea is 0 m. Close-up tiles therefore never take terrain below that level.
+    const terrainLevel = t.z + 1 >= TERRAIN_CLEAN_SEA_LEVEL ? Math.max(t.z - 2, TERRAIN_CLEAN_SEA_LEVEL) : t.z - 2
+    const terrainCover = chooseMercatorLevel(b, t.z, Math.max(0, Math.min(TERRAIN_MAX_LEVEL, terrainLevel)), 4)
     const terrainP = Promise.all(
       Array.from({ length: terrainCover.rowCount }, (_, i) => {
         const row = terrainCover.rowStart + i
