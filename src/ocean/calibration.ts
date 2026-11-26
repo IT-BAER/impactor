@@ -7,6 +7,8 @@ import { farthestM, maxCrest, solverReference, type GridShape } from './dispersi
 import { greatCircleDistanceM } from './grid'
 
 const TABLE_POINTS = 16
+/** Coast-table arrival threshold on the calibrated eta (m); src/app/tsunami.ts uses the same. */
+export const ARRIVAL_THRESHOLD_M = 0.1
 const M_PER_DEG = 111_195
 
 /**
@@ -21,6 +23,11 @@ export interface CalibrationTable {
   wavelengthM: number
   /** Wavelength over the Eq. 16 phase speed (s). */
   periodS: number
+  /**
+   * Add to the solver's arrival time (s): the widened, smoothed source reaches the calibrated threshold earlier than the
+   * true cavity, by its lead at calibrationRM (flat ocean) minus the true rim radius sqrt(2) R_c, over sqrt(g h).
+   */
+  arrivalDelayS: number
   /** Measured solver crest over the linear-theory reference at calibrationRM. */
   solverOverReference: number
   calibrationRM: number
@@ -48,9 +55,10 @@ export function ringMeanCrest(maxEta: ArrayLike<number>, grid: GeoGrid, center: 
 
 /**
  * Azimuth-mean crest of the CPU solver (same scheme as the GPU) at distance r on a flat ocean of the impact depth, with
- * the cell size of `grid` and the same source. Linear, no friction or Coriolis.
+ * the cell size of `grid` and the same source. Linear, no friction or Coriolis. arrivalS: ring-mean first time
+ * |eta| exceeds arrivalThresholdM.
  */
-export function solverRingCrest(source: TsunamiSource, grid: GridShape, rM: number, outerM: number): number {
+export function solverRingCrest(source: TsunamiSource, grid: GridShape, rM: number, outerM: number, arrivalThresholdM = 0.1): { crestM: number; arrivalS: number; dtS: number } {
   const cellLon = (grid.eastDeg - grid.westDeg) / grid.width
   const cellLat = (grid.northDeg - grid.southDeg) / grid.height
   const lat0 = source.center.latDeg
@@ -63,38 +71,48 @@ export function solverRingCrest(source: TsunamiSource, grid: GridShape, rM: numb
   const width = 2 * halfLon
   const westDeg = source.center.lonDeg - halfLon * cellLon
   const flat: GeoGrid = { width, height, westDeg, eastDeg: westDeg + width * cellLon, southDeg, northDeg: southDeg + height * cellLat, data: new Float32Array(width * height).fill(-source.waterDepthM) }
-  const sim = createCpuWaveSolverFactory({ nonlinear: false, coriolis: false }).create(flat, source, { arrivalThresholdM: 0.1, manningN: 0 })
+  const sim = createCpuWaveSolverFactory({ nonlinear: false, coriolis: false }).create(flat, source, { arrivalThresholdM, manningN: 0 })
   sim.advanceTo(outerM / Math.sqrt(GRAVITY_M_S2 * source.waterDepthM))
-  const crest = ringMeanCrest(sim.readMaxEta(), flat, source.center, rM, 0.5 * cellLat * M_PER_DEG)
+  const crestM = ringMeanCrest(sim.readMaxEta(), flat, source.center, rM, 0.5 * cellLat * M_PER_DEG)
+  const arrivalS = ringMeanCrest(sim.readArrival(), flat, source.center, rM, 0.5 * cellLat * M_PER_DEG)
+  const dtS = sim.dtS
   sim.dispose()
-  return crest
+  return { crestM, arrivalS, dtS }
 }
 
 /**
  * factor(r) = law(r) / solver crest(r). The solver crest is the linear-theory crest of the solver's own initial condition
  * (dispersion.ts solverReference) times one constant: the measured CPU solver ring crest over that reference at 8 solver
- * cavity radii. The constant carries what the isotropic grid model misses (anisotropic filtering, grid dispersion).
+ * cavity radii, both with the CPU run's time step. The table then uses the discrete relation of solverDtS (the GPU
+ * run's step; default the CPU run's).
  */
-export function calibrationTable(source: TsunamiSource, grid: GridShape): CalibrationTable {
+export function calibrationTable(source: TsunamiSource, grid: GridShape, solverDtS?: number): CalibrationTable {
   const h = source.waterDepthM
   const dTc = 2 * source.cavityRadiusM
   const ref = solverReference(source, grid)
   const rW = ref.cavity.radiusM
+  const c0 = Math.sqrt(GRAVITY_M_S2 * h)
   const rCal = 8 * rW
-  const solverOverReference = solverRingCrest(source, grid, rCal, rCal + 2 * Math.SQRT2 * rW * 1.5) / maxCrest(rCal, ref.cavity, h, ref.options).etaM
+  // Arrival threshold on the calibrated eta: 0.1 m over the factor at rCal, estimated with solver = reference.
+  const threshold = (ARRIVAL_THRESHOLD_M * maxCrest(rCal, ref.cavity, h, ref.options).etaM) / rimWaveAmplitude(dTc, h, rCal)!
+  const run = solverRingCrest(source, grid, rCal, rCal + 2 * Math.SQRT2 * rW * 1.5, threshold)
+  const cpuOptions = ref.discrete(run.dtS)
+  const solverOverReference = run.crestM / maxCrest(rCal, ref.cavity, h, cpuOptions).etaM
+  const options = solverDtS === undefined ? cpuOptions : ref.discrete(solverDtS)
   const r0 = Math.max(2 * Math.SQRT2 * rW, 0.75 * dTc * 1.01)
   const r1 = Math.max(2 * r0, farthestM(source, grid))
   const rM: number[] = []
   const factor: number[] = []
   for (let i = 0; i < TABLE_POINTS; i++) {
     const r = r0 * (r1 / r0) ** (i / (TABLE_POINTS - 1))
-    const crest = solverOverReference * maxCrest(r, ref.cavity, h, ref.options).etaM
+    const crest = solverOverReference * maxCrest(r, ref.cavity, h, options).etaM
     rM.push(r)
     factor.push(crest > 0 ? rimWaveAmplitude(dTc, h, r)! / crest : 1)
   }
   const wavelengthM = 2 * dTc
   const c = 1e6 / tsunamiArrivalS(dTc, h, 1e6)
-  return { rM, factor, wavelengthM, periodS: wavelengthM / c, solverOverReference, calibrationRM: rCal }
+  const arrivalDelayS = Math.max(0, (rCal - c0 * run.arrivalS - Math.SQRT2 * source.cavityRadiusM) / c0)
+  return { rM, factor, wavelengthM, periodS: wavelengthM / c, arrivalDelayS, solverOverReference, calibrationRM: rCal }
 }
 
 /** Log-log interpolation in r; the end values hold outside the table (near field and beyond the grid). */

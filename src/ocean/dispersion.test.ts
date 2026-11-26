@@ -10,6 +10,7 @@ import {
   peakArrivalS,
   peakWavenumber,
   shoalingFactor,
+  solverReference,
   waveOmega,
 } from './dispersion'
 import { createCpuWaveSolverFactory } from './cpu/solver'
@@ -106,14 +107,15 @@ describe('dispersionCorrection for the global long-wave solver', () => {
 
   it('long-wave reference follows the azimuth-mean CPU solver crest (same scheme as the GPU) up to one constant', () => {
     // calibration.ts measures this constant at runtime; here it must hold from 300 to 900 km within 5 %.
-    const corr = dispersionCorrection(source, grid)
     const sim = createCpuWaveSolverFactory({ nonlinear: false, coriolis: false }).create(grid, source, { arrivalThresholdM: 0.1, manningN: 0 })
+    const ref = solverReference(source, grid)
+    const opts = ref.discrete(sim.dtS)
     sim.advanceTo(5300)
     const maxEta = sim.readMaxEta()
-    const ratio = [300, 600, 900].map((rKm) => ringMeanCrest(maxEta, grid, source.center, rKm * 1000, 3700) / corr.referenceM(rKm * 1000))
+    const ratio = [300, 600, 900].map((rKm) => ringMeanCrest(maxEta, grid, source.center, rKm * 1000, 3700) / maxCrest(rKm * 1000, ref.cavity, 4000, opts).etaM)
     for (const q of ratio) expect(Math.abs(q / ratio[0]! - 1)).toBeLessThan(0.05)
-    expect(ratio[0]).toBeGreaterThan(0.8)
-    expect(ratio[0]).toBeLessThan(1.6)
+    expect(ratio[0]).toBeGreaterThan(0.9)
+    expect(ratio[0]).toBeLessThan(1.1)
   }, 60_000)
 
   it('factor is the dispersive over the reference crest, times the shoaling ratio', () => {

@@ -38,8 +38,8 @@ export interface GpuWaveSimulation extends WaveSimulation {
   /** Same packed texture as etaTexture; max eta is in the g channel. */
   readonly maxEtaTexture: Texture
   /**
-   * Per-cell factor (grid layout, row 0 = north) applied to eta and max eta of etaTexture / maxEtaTexture only; reads,
-   * samples and probes stay unscaled. Null removes it.
+   * Per-cell factor (grid layout, row 0 = north) applied to eta and max eta of etaTexture / maxEtaTexture and to the
+   * arrival test (|eta| times factor > threshold) of later steps; reads, samples and probes stay unscaled. Null removes it.
    */
   setDisplayScale(scale: Float32Array | null): void
   /** Cells whose eta is gathered on the GPU after every step; replaces earlier probes and clears the history. */
@@ -48,7 +48,7 @@ export interface GpuWaveSimulation extends WaveSimulation {
    * Eta at the probes for gathered steps whose asynchronous readback (PBO + fence) has completed, in step order:
    * etaM[step * probes + p]; 0 outside the grid. Rows arrive a frame or two after their step.
    */
-  drainProbes(): { timesS: Float64Array; etaM: Float32Array }
+  drainProbes(): { timesS: Float64Array; etaM: Float32Array; uEastMS: Float32Array; uNorthMS: Float32Array }
   /** Like sample() for several points, with asynchronous readbacks (PBO + fence) so the frame never stalls. */
   sampleAsync(points: readonly GeoPoint[]): Promise<{ etaM: number; maxEtaM: number; arrivalS: number | null }[]>
 }
@@ -140,6 +140,7 @@ class GpuSimulation implements GpuWaveSimulation {
     for (let k = 0; k < w * h; k++) {
       stat[4 * k] = s.depthM[k]!
       stat[4 * k + 1] = s.wet[k]!
+      stat[4 * k + 2] = 1
       const e = s.eta0[k]!
       init[4 * k] = e
       init[4 * k + 1] = e
@@ -214,10 +215,13 @@ class GpuSimulation implements GpuWaveSimulation {
 
   setDisplayScale(scale: Float32Array | null): void {
     this.checkAlive()
-    this.disposeDisplay()
-    if (!scale) return
     const { width: w, height: h } = this.s
-    if (scale.length !== w * h) throw new RangeError(`display scale has ${scale.length} cells, grid ${w * h}`)
+    if (scale && scale.length !== w * h) throw new RangeError(`display scale has ${scale.length} cells, grid ${w * h}`)
+    this.disposeDisplay()
+    const stat = this.staticTex.image.data as Float32Array
+    for (let k = 0; k < w * h; k++) stat[4 * k + 2] = scale ? scale[k]! : 1
+    this.staticTex.needsUpdate = true
+    if (!scale) return
     const tex = new DataTexture(scale, w, h, RedFormat, FloatType)
     tex.minFilter = NearestFilter
     tex.magFilter = NearestFilter
@@ -294,11 +298,11 @@ class GpuSimulation implements GpuWaveSimulation {
     this.disposeProbes()
     this.probeCount = points.length
     if (!points.length) return
-    const texW = Math.ceil(points.length / 4)
+    const texW = points.length
     if (texW > this.renderer.capabilities.maxTextureSize) throw new RangeError(`${points.length} probes exceed the GPU texture limit`)
-    // Four probes per texel as linear cell indices (exact in float32 below 2^24 cells); -1 = outside.
+    // One probe per texel, r = linear cell index (exact in float32 below 2^24 cells); -1 = outside.
     const idx = new Float32Array(texW * 4).fill(-1)
-    points.forEach((p, n) => (idx[n] = cellIndexOf(this.grid, p)))
+    points.forEach((p, n) => (idx[4 * n] = cellIndexOf(this.grid, p)))
     this.probeTex = dataTexture(idx, texW, 1)
     this.history = floatTarget(texW, PROBE_ROWS)
     this.history.scissorTest = true
@@ -306,33 +310,37 @@ class GpuSimulation implements GpuWaveSimulation {
       glslVersion: GLSL3,
       vertexShader,
       fragmentShader: gatherFragment,
-      uniforms: { uCell: { value: null }, uProbes: { value: this.probeTex }, uW: this.uniforms.uW! },
+      uniforms: { uCell: { value: null }, uFlux: { value: null }, uStatic: this.uniforms.uStatic!, uProbes: { value: this.probeTex }, uW: this.uniforms.uW!, uDry: this.uniforms.uDry! },
       depthTest: false,
       depthWrite: false,
     })
   }
 
-  drainProbes(): { timesS: Float64Array; etaM: Float32Array } {
+  drainProbes(): { timesS: Float64Array; etaM: Float32Array; uEastMS: Float32Array; uNorthMS: Float32Array } {
     this.checkAlive()
     this.flushHistory()
     const p = this.probeCount
     while (this.pending[0]?.data) {
       const { times, texW, data } = this.pending.shift()!
       for (let r = 0; r < times.length; r++) {
-        this.drained.push(data!.slice(r * texW * 4, r * texW * 4 + p))
+        this.drained.push(data!.slice(r * texW * 4, r * texW * 4 + 4 * p))
         this.drainedTimes.push(times[r]!)
       }
     }
     const timesS = Float64Array.from(this.drainedTimes)
     const etaM = new Float32Array(timesS.length * p)
-    let o = 0
-    for (const chunk of this.drained) {
-      etaM.set(chunk, o)
-      o += chunk.length
-    }
+    const uEastMS = new Float32Array(timesS.length * p)
+    const uNorthMS = new Float32Array(timesS.length * p)
+    this.drained.forEach((row, r) => {
+      for (let q = 0; q < p; q++) {
+        etaM[r * p + q] = row[4 * q]!
+        uEastMS[r * p + q] = row[4 * q + 1]!
+        uNorthMS[r * p + q] = row[4 * q + 2]!
+      }
+    })
     this.drainedTimes = []
     this.drained = []
-    return { timesS, etaM }
+    return { timesS, etaM, uEastMS, uNorthMS }
   }
 
   dispose(): void {
@@ -384,6 +392,7 @@ class GpuSimulation implements GpuWaveSimulation {
     target.viewport.set(0, row, target.width, 1)
     target.scissor.set(0, row, target.width, 1)
     this.gather!.uniforms.uCell!.value = this.cell[this.cur].texture
+    this.gather!.uniforms.uFlux!.value = this.flux[this.cur].texture
     this.pass(this.gather!, target)
     this.historyRow++
     this.historyTimes.push(this.timeS)

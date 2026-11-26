@@ -1,5 +1,5 @@
 import { Group, Mesh, Vector3 } from 'three'
-import { ballisticMaterial, sheetMaterial } from './materials'
+import { ballisticMaterial, depthTwin, FX_DEPTH_ORDER, SHEET_RAYS, sheetMaterial } from './materials'
 import type { Frame, Part, PartEnv } from './part'
 import { mulberry32, seedFrom } from './rng'
 import { ballisticTimeS, curtainState, ejectaArrivalS } from './schedule'
@@ -17,7 +17,7 @@ export function createEjecta(env: PartEnv): Part | null {
   const launch = new Float32Array(n * 4)
   const land = new Float32Array(n * 4)
   const rng = mulberry32(seedFrom(`ejecta:${Rt}`))
-  const rays = Array.from({ length: 12 }, () => rng() * Math.PI * 2)
+  const rays = Array.from({ length: SHEET_RAYS }, () => rng() * Math.PI * 2)
   const rMin = 1.05 * Rt
   const rMax = e.maxRangeM
   for (let i = 0; i < n; i++) {
@@ -55,6 +55,14 @@ export function createEjecta(env: PartEnv): Part | null {
   const curtain = new Mesh(sheetGeometry(budget.meshSegments * 2, 12), cMat)
   curtain.name = 'ejecta-curtain'
   curtain.frustumCulled = false
+  // The curtain carries the same rays as the particles.
+  cMat.uniforms.uRays!.value = rays.map((a) => a / (Math.PI * 2))
+  cMat.uniforms.uRayAmp!.value = 1
+  const curtainDepth = new Mesh(curtain.geometry, depthTwin(cMat))
+  curtainDepth.name = 'ejecta-curtain-depth'
+  curtainDepth.frustumCulled = false
+  curtainDepth.renderOrder = FX_DEPTH_ORDER
+  curtain.add(curtainDepth)
   group.add(curtain, particles)
 
   return {
@@ -78,6 +86,7 @@ export function createEjecta(env: PartEnv): Part | null {
       pMat.dispose()
       curtain.geometry.dispose()
       cMat.dispose()
+      curtainDepth.material.dispose()
     },
   }
 }

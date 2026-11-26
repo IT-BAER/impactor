@@ -656,16 +656,30 @@ uniform float uTau;
 uniform float uJag;
 uniform float uStreak;
 uniform float uPhase;
+uniform float uRays[SHEET_RAYS];
+uniform float uRayAmp;
 ${SURFACE_VARYINGS}
 void main() {
   #include <logdepthbuf_fragment>
-  // The streak image tiles in x only, so it repeats a whole number of times around the ring; v = 0 is its dense base.
+  // Noise is sampled on a circle (radius k = cycles / 2 pi) so the tiled texture never repeats around the ring.
+  vec2 ring = vec2(cos(vUV.x * 6.28318530718), sin(vUV.x * 6.28318530718));
+  float lobe = texture(uNoise, vec3(ring * 0.45 + 0.5, 0.37 + 0.2 * uPhase)).r;
+  // The streak image tiles in x only; the low-frequency warp keeps its whole-number repeats from lining up.
   float streak = uStreakTexOn > 0.5
-    ? texture(uStreakTex, vec2(vUV.x * max(1.0, floor(0.5 * uStreak)), vUV.y)).a
-    : texture(uNoise, vec3(vUV.x * uStreak, vUV.y * 0.5 + uPhase, 0.5)).r;
-  float fine = texture(uNoise, vec3(vUV.x * uStreak * 3.0, vUV.y * 2.0 + uPhase, 0.21)).r;
-  float top = smoothstep(0.0, 0.25, (1.0 - vUV.y) - uJag * (fine - 0.3));
-  float dens = top * (0.3 + 0.9 * streak) * smoothstep(0.0, 0.04, vUV.y);
+    ? texture(uStreakTex, vec2(vUV.x * max(1.0, floor(0.5 * uStreak)) + 0.6 * (lobe - 0.5), vUV.y)).a
+    : texture(uNoise, vec3(ring * (uStreak * 0.159), vUV.y * 0.5 + uPhase)).r;
+  float fine = texture(uNoise, vec3(ring * (uStreak * 0.477), vUV.y * 2.0 + uPhase + 0.21)).r;
+  // Rays: narrow azimuths of denser, faster ejecta (Kadono et al. 2015, Icarus 250, 215); between them the rim
+  // stands lower and its height wanders with the low-frequency lobes.
+  float ray = 0.0;
+  for (int i = 0; i < SHEET_RAYS; i++) {
+    float d = abs(fract(vUV.x - uRays[i] + 0.5) - 0.5);
+    float w = 0.004 + 0.008 * fract(uRays[i] * 41.7);
+    ray = max(ray, (0.5 + 0.5 * fract(uRays[i] * 17.3)) * exp(-d * d / (w * w)));
+  }
+  float edge = (1.0 - vUV.y) - uJag * (fine - 0.3) - uRayAmp * (0.3 * (1.0 - ray) + 0.25 * (lobe - 0.5));
+  float top = smoothstep(0.0, 0.25, edge);
+  float dens = top * (0.3 + 0.9 * streak) * (1.0 + uRayAmp * 0.6 * ray) * smoothstep(0.0, 0.04, vUV.y);
   vec3 n = normalize(vNormalV);
   vec3 v = normalize(vViewV);
   float facing = abs(dot(n, v));
@@ -686,6 +700,11 @@ void main() {
     a = 1.0 - pow(1.0 - clamp(uAlpha * dens, 0.0, 0.97), 1.0 / max(facing, 0.2));
     lam = abs(dot(n, vSunV)) * 0.65 + 0.35;
   }
+  #ifdef FX_DEPTH
+  if (a < 0.5) discard;
+  gl_FragColor = vec4(0.0);
+  return;
+  #endif
   if (a < 0.002) discard;
   vec3 col = uAlbedo * tint * (0.75 + 0.5 * fine) * (uSkyColor + uSunColor * lam);
   gl_FragColor = vec4(col * a, a);
@@ -694,12 +713,18 @@ void main() {
 }
 `
 
+/** Ray azimuths a curtain sheet can carry (uRays, fractions of a turn; uRayAmp 0 = none). */
+export const SHEET_RAYS = 12
+
 export function sheetMaterial(shared: SharedUniforms, albedo: Vector3, jag: number, streak: number): ShaderMaterial {
   const m = new ShaderMaterial({
     vertexShader: SHEET_VERT,
     fragmentShader: SHEET_FRAG,
     side: DoubleSide,
+    defines: { SHEET_RAYS },
     uniforms: {
+      uRays: { value: new Array<number>(SHEET_RAYS).fill(0) },
+      uRayAmp: { value: 0 },
       uSunLocal: shared.uSunLocal,
       uSunColor: shared.uSunColor,
       uSkyColor: shared.uSkyColor,

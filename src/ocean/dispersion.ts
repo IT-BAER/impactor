@@ -1,8 +1,8 @@
 import type { TsunamiSource } from '../contracts/impact'
 import type { GeoGrid } from '../contracts/ocean'
 import { EARTH_RADIUS_M, GRAVITY_M_S2 as G } from './constants'
-import { greatCircleDistanceM } from './grid'
-import { MIN_RADIUS_CELLS, SMOOTHING_PASSES } from './source'
+import { cellAreaM2, greatCircleDistanceM } from './grid'
+import { axisSmoothing, cavityInitialEta, MIN_RADIUS_CELLS, SMOOTHING_PASSES } from './source'
 
 const DEG = Math.PI / 180
 
@@ -116,8 +116,10 @@ export interface WaveOptions {
   kMax?: number
   /** Drop components above this frequency (rad/s), as WA2003 Fig. 2 drops periods under 90 s. */
   maxOmega?: number
-  /** Multiplies the spectrum, e.g. a grid filter response. */
-  filter?: (k: number) => number
+  /** Replaces the frequency omega(k), e.g. the discrete relation of the solver grid. */
+  omega?: (k: number) => number
+  /** Replaces the parabolic cavity spectrum F(k) (transform of the depression u = -eta). */
+  spectrum?: (k: number) => number
 }
 
 interface Modes {
@@ -138,10 +140,10 @@ function modes(rM: number, tEndS: number, cav: Cavity, depthM: number, o: WaveOp
   const omega = new Float64Array(n)
   for (let i = 0; i < n; i++) {
     const k = (i + 0.5) * dk
-    const w = o.dispersive === false ? k * c0 : waveOmega(k, depthM)
+    const w = o.omega ? o.omega(k) : o.dispersive === false ? k * c0 : waveOmega(k, depthM)
     omega[i] = w
     if (o.maxOmega !== undefined && w > o.maxOmega) continue
-    amp[i] = (-k * cavitySpectrum(k, cav) * besselJ0(k * rM) * dk * (o.filter ? o.filter(k) : 1)) / (2 * Math.PI)
+    amp[i] = (-k * (o.spectrum ? o.spectrum(k) : cavitySpectrum(k, cav)) * besselJ0(k * rM) * dk) / (2 * Math.PI)
   }
   return { amp, omega }
 }
@@ -257,28 +259,85 @@ const TABLE_POINTS = 12
 export type GridShape = Pick<GeoGrid, 'width' | 'height' | 'westDeg' | 'southDeg' | 'eastDeg' | 'northDeg'>
 
 /**
- * The solver's own initial condition as a cavity spectrum: cavityInitialEta widens a cavity narrower than
- * MIN_RADIUS_CELLS cells (same volume) and applies SMOOTHING_PASSES 1-2-1 passes per axis (response cos^2(k dx / 2)
- * each), modelled isotropically by averaging over 16 directions and cut at the grid Nyquist wavenumber. With
- * dispersive: false, maxCrest of this reproduces the solver's flat-ocean crest (dispersion.test.ts).
+ * The solver's own initial condition as a spectrum: cavityInitialEta (widening, cell average, smoothing, volume
+ * rescaling) on a flat patch of the grid's cells around the source, azimuth-averaged, F(k) = sum (-eta) A J0(k r),
+ * cut at the grid Nyquist wavenumber. The cavity is the widened one (time window and peak wavenumber of maxCrest).
+ * options use omega = k c; discrete(dt) gives the same with the solver's discrete relation (forward-backward C-grid),
+ * averaged over directions: sin(omega dt / 2) = c dt sqrt(sin^2(kx dx / 2) / dx^2 + sin^2(ky dy / 2) / dy^2).
+ * maxCrest of this follows the solver's flat-ocean ring-mean crest (dispersion.test.ts, calibration.test.ts).
  */
-export function solverReference(source: TsunamiSource, grid: GridShape): { cavity: Cavity; options: WaveOptions } {
+export function solverReference(source: TsunamiSource, grid: GridShape): { cavity: Cavity; options: WaveOptions; discrete(dtS: number): WaveOptions } {
   const cav: Cavity = { radiusM: source.cavityRadiusM, depthM: source.cavityDepthM }
   if (!(source.waterDepthM > 0 && cav.radiusM > 0 && cav.depthM > 0)) throw new RangeError('water depth and cavity must be positive')
-  const dyM = EARTH_RADIUS_M * DEG * ((grid.northDeg - grid.southDeg) / grid.height)
-  const dxM = EARTH_RADIUS_M * DEG * ((grid.eastDeg - grid.westDeg) / grid.width) * Math.cos(source.center.latDeg * DEG)
+  const dLatDeg = (grid.northDeg - grid.southDeg) / grid.height
+  const dLonDeg = (grid.eastDeg - grid.westDeg) / grid.width
+  const dyM = EARTH_RADIUS_M * DEG * dLatDeg
+  const dxM = EARTH_RADIUS_M * DEG * dLonDeg * Math.cos(source.center.latDeg * DEG)
   const rW = Math.max(cav.radiusM, MIN_RADIUS_CELLS * Math.max(dxM, dyM))
-  const filter = (k: number) => {
+  const lat0 = source.center.latDeg
+  const reachM = Math.SQRT2 * rW
+  const margin = SMOOTHING_PASSES * axisSmoothing(Math.min(dxM, dyM), Math.max(dxM, dyM)).subPasses + 3
+  const halfRows = Math.ceil(reachM / dyM) + margin
+  const cosEdge = Math.cos(Math.min(85, Math.abs(lat0) + halfRows * dLatDeg) * DEG)
+  const halfCols = Math.ceil(reachM / (EARTH_RADIUS_M * DEG * dLonDeg * cosEdge)) + margin
+  const southDeg = Math.max(-89, lat0 - halfRows * dLatDeg)
+  const height = Math.round((Math.min(89, lat0 + halfRows * dLatDeg) - southDeg) / dLatDeg)
+  const width = 2 * halfCols
+  const westDeg = source.center.lonDeg - halfCols * dLonDeg
+  const patch: GeoGrid = {
+    width,
+    height,
+    westDeg,
+    eastDeg: westDeg + width * dLonDeg,
+    southDeg,
+    northDeg: southDeg + height * dLatDeg,
+    data: new Float32Array(width * height).fill(-source.waterDepthM),
+  }
+  const eta0 = cavityInitialEta(patch, source, new Uint8Array(width * height).fill(1))
+  const rs: number[] = []
+  const ws: number[] = []
+  let supportM = rW
+  for (let j = 0; j < height; j++) {
+    const latDeg = patch.northDeg - (j + 0.5) * dLatDeg
+    const area = cellAreaM2(patch, j)
+    for (let i = 0; i < width; i++) {
+      const e = eta0[j * width + i]!
+      if (e === 0) continue
+      const r = greatCircleDistanceM(source.center, { latDeg, lonDeg: westDeg + (i + 0.5) * dLonDeg })
+      rs.push(r)
+      ws.push(-e * area)
+      supportM = Math.max(supportM, r)
+    }
+  }
+  // F oscillates in k on the scale 2 pi / support; 32 table points per period keep linear interpolation within 0.5 %.
+  const kMax = Math.PI / Math.max(dxM, dyM)
+  const dkT = (2 * Math.PI) / (32 * supportM)
+  const table = new Float64Array(Math.ceil(kMax / dkT) + 2)
+  for (let n = 0; n < table.length; n++) {
+    let f = 0
+    for (let c = 0; c < rs.length; c++) f += ws[c]! * besselJ0(n * dkT * rs[c]!)
+    table[n] = f
+  }
+  const spectrum = (k: number) => {
+    const x = Math.min(table.length - 1.000001, k / dkT)
+    const n = Math.floor(x)
+    return table[n]! + (x - n) * (table[n + 1]! - table[n]!)
+  }
+  const c0 = Math.sqrt(G * source.waterDepthM)
+  const discreteOmega = (dtS: number) => (k: number) => {
     let s = 0
     for (let a = 0; a < 16; a++) {
       const th = ((a + 0.5) * Math.PI) / 32
-      s += Math.cos((k * Math.cos(th) * dxM) / 2) ** (2 * SMOOTHING_PASSES) * Math.cos((k * Math.sin(th) * dyM) / 2) ** (2 * SMOOTHING_PASSES)
+      const q = Math.hypot(Math.sin((k * Math.cos(th) * dxM) / 2) / dxM, Math.sin((k * Math.sin(th) * dyM) / 2) / dyM)
+      s += (2 / dtS) * Math.asin(Math.min(1, c0 * dtS * q))
     }
     return s / 16
   }
+  const options: WaveOptions = { dispersive: false, kMax, spectrum }
   return {
     cavity: { radiusM: rW, depthM: cav.depthM * (cav.radiusM / rW) ** 2 },
-    options: { dispersive: false, kMax: Math.PI / Math.max(dxM, dyM), filter },
+    options,
+    discrete: (dtS) => ({ ...options, omega: discreteOmega(dtS) }),
   }
 }
 

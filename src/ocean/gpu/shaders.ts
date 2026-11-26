@@ -16,7 +16,7 @@ precision highp sampler2D;
 uniform sampler2D uCell;
 // Fluxes: r M at the west face of cell i (i = 0..W), g N at the north face of row j (j = 0..H).
 uniform sampler2D uFlux;
-// r still-water depth, g wet flag.
+// r still-water depth, g wet flag, b arrival scale (display factor; the arrival test uses |eta| times it).
 uniform sampler2D uStatic;
 // Texel (j, 0): r cos(lat) cell row j, g cos(lat) north face j, b Coriolis f cell, a f face.
 uniform sampler2D uRow;
@@ -88,9 +88,10 @@ void main() {
   float next = prev - uDt * div / (uRadius * r0.r);
   float maxEta = max(c.g, next);
   float arrival = c.b;
-  if (arrival < 0.0 && abs(next) > uThreshold) {
-    float a0 = abs(prev);
-    float frac = clamp((uThreshold - a0) / (abs(next) - a0), 0.0, 1.0);
+  float s = texelFetch(uStatic, p, 0).b;
+  if (arrival < 0.0 && abs(next) * s > uThreshold) {
+    float a0 = abs(prev) * s;
+    float frac = clamp((uThreshold - a0) / (abs(next) * s - a0), 0.0, 1.0);
     arrival = uTime + uDt * frac;
   }
   outColor = vec4(next, maxEta, arrival, 1.0);
@@ -213,25 +214,34 @@ void main() {
 }
 `
 
-// Probe gather: texel x of uProbes holds four linear cell indices (-1 = none); writes their eta to the target row.
+// Probe gather: texel x of uProbes holds one linear cell index in r (-1 = none); writes eta and the cell-centred
+// depth-mean velocity (mean of the two face fluxes over the total depth) as r, g, b; 0 outside the grid or dry.
 export const gatherFragment = /* glsl */ `
 precision highp float;
 precision highp int;
 precision highp sampler2D;
 uniform sampler2D uCell;
+uniform sampler2D uFlux;
+uniform sampler2D uStatic;
 uniform sampler2D uProbes;
 uniform int uW;
+uniform float uDry;
 out vec4 outColor;
-float probeEta(float k) {
-  float result = 0.0;
+void main() {
+  float k = texelFetch(uProbes, ivec2(int(gl_FragCoord.x), 0), 0).r;
+  vec4 result = vec4(0.0);
   if (k >= 0.0) {
     int ki = int(k + 0.5);
-    result = texelFetch(uCell, ivec2(ki % uW, ki / uW), 0).r;
+    ivec2 c = ivec2(ki % uW, ki / uW);
+    float eta = texelFetch(uCell, c, 0).r;
+    vec4 st = texelFetch(uStatic, c, 0);
+    float d = st.r + eta;
+    result.r = eta;
+    if (st.g > 0.5 && d > uDry) {
+      result.g = 0.5 * (texelFetch(uFlux, c, 0).r + texelFetch(uFlux, c + ivec2(1, 0), 0).r) / d;
+      result.b = 0.5 * (texelFetch(uFlux, c, 0).g + texelFetch(uFlux, c + ivec2(0, 1), 0).g) / d;
+    }
   }
-  return result;
-}
-void main() {
-  vec4 k = texelFetch(uProbes, ivec2(int(gl_FragCoord.x), 0), 0);
-  outColor = vec4(probeEta(k.x), probeEta(k.y), probeEta(k.z), probeEta(k.w));
+  outColor = result;
 }
 `

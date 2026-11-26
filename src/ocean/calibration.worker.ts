@@ -5,6 +5,8 @@ import type { GridShape } from './dispersion'
 export interface CalibrationRequest {
   source: TsunamiSource
   grid: GridShape
+  /** Time step of the GPU run, for the discrete dispersion of the reference. */
+  dtS?: number
 }
 
 export type CalibrationReply = { type: 'done'; table: CalibrationTable; scale: Float32Array; ms: number } | { type: 'error'; message: string }
@@ -18,8 +20,8 @@ const scope = self as unknown as WorkerScope
 scope.onmessage = (e) => {
   try {
     const t0 = performance.now()
-    const { source, grid } = e.data
-    const table = calibrationTable(source, grid)
+    const { source, grid, dtS } = e.data
+    const table = calibrationTable(source, grid, dtS)
     const scale = cellScale(table, source, grid)
     scope.postMessage({ type: 'done', table, scale, ms: performance.now() - t0 }, [scale.buffer])
   } catch (err) {

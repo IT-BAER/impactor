@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ImpactResult } from '../contracts'
 import { fixtureResult } from '../ui/fixtures'
 import { buildSchedule, plumeState } from '../effects/schedule'
-import { framingRangeM, framingView, simulationWindowS } from './director'
+import { type FramingView, framingRangeM, framingView, postBurstShot, simulationWindowS } from './director'
 
 const q = (value: number) => ({ value, unit: 'm' as const, source: { id: 't' } })
 const variant = (patch: Partial<ImpactResult>): ImpactResult => ({ ...fixtureResult, ...patch })
@@ -66,9 +66,11 @@ function caseA(): ImpactResult {
  * Whether a point is inside the launch frame: `lateralM` across the view (the entry path runs across it), at height
  * `heightM` above the target. Camera: 45 degree vertical field of view, 16:9, looking at targetHeightM from rangeM.
  */
-function inFrame(r: ImpactResult, lateralM: number, heightM: number): boolean {
-  const range = framingRangeM(r)
-  const v = framingView(r)!
+function inFrame(r: ImpactResult, lateralM: number, heightM: number, halfWidth = 1): boolean {
+  return inShot(framingRangeM(r), framingView(r)!, lateralM, heightM, halfWidth)
+}
+
+function inShot(range: number, v: FramingView, lateralM: number, heightM: number, halfWidth = 1, halfHeight = 1): boolean {
   const p = (-v.pitchDeg * Math.PI) / 180
   const camZ = v.targetHeightM + range * Math.sin(p)
   const d = range * Math.cos(p)
@@ -76,22 +78,28 @@ function inFrame(r: ImpactResult, lateralM: number, heightM: number): boolean {
   const depth = d * Math.cos(p) - dz * Math.sin(p)
   const ys = (d * Math.sin(p) + dz * Math.cos(p)) / depth
   const t = Math.tan((22.5 * Math.PI) / 180)
-  return depth > 0 && Math.abs(ys) <= t && Math.abs(lateralM / depth) <= t * (16 / 9)
+  return depth > 0 && Math.abs(ys) <= t * halfHeight && Math.abs(lateralM / depth) <= t * (16 / 9) * halfWidth
 }
+
+/** Share of the half width left clear by the side panels (app.css grid 320 px | 1fr | 380 px) at 1366 to 1920 px. */
+const CLEAR = 0.45
+/** Share of the half height left clear by the top bar and the timeline. */
+const CLEAR_V = 0.75
 
 describe('framingView', () => {
   it('frames the airburst entry from 4 s before the burst, the ground and the cloud top at the end of its rise', () => {
     const r = caseA()
     const angle = (35 * Math.PI) / 180
     const headAlt = 7880 + 4 * 17_000 * Math.sin(angle)
-    expect(inFrame(r, 4 * 17_000 * Math.cos(angle), headAlt)).toBe(true)
+    // The head 4 s out lies between the side panels, not under the results panel.
+    expect(inFrame(r, 4 * 17_000 * Math.cos(angle), headAlt, CLEAR)).toBe(true)
     expect(inFrame(r, 0, 0)).toBe(true)
     const p = buildSchedule(r, () => null).plume!
     const end = plumeState(p, p.stabS)
     expect(inFrame(r, 0, end.centerZ + 1.3 * end.radiusV)).toBe(true)
-    expect(inFrame(r, 1.3 * end.radiusH, end.centerZ)).toBe(true)
-    // Not wider than needed: the head 6 s out is already beyond the frame edge.
-    expect(inFrame(r, 6 * 17_000 * Math.cos(angle), 7880 + 6 * 17_000 * Math.sin(angle))).toBe(false)
+    expect(inFrame(r, 1.3 * end.radiusH, end.centerZ, CLEAR)).toBe(true)
+    // Not wider than needed: the head 6 s out is already beyond the clear band.
+    expect(inFrame(r, 6 * 17_000 * Math.cos(angle), 7880 + 6 * 17_000 * Math.sin(angle), CLEAR)).toBe(false)
   })
 
   it('looks across the entry path at a shallow pitch for an airburst', () => {
@@ -105,5 +113,26 @@ describe('framingView', () => {
     const big = variant({ fireball: { ...fixtureResult.fireball!, radiusM: q(200e3) } })
     expect(framingView(big)!.pitchDeg).toBe(-45)
     expect(framingView(big)!.targetHeightM).toBe(20e3)
+  })
+})
+
+describe('postBurstShot', () => {
+  it('moves in on the airburst cloud once the head is gone, keeping it between the side panels', () => {
+    const r = caseA()
+    const shot = postBurstShot(r)!
+    expect(shot.atS).toBeGreaterThanOrEqual(0)
+    expect(shot.durationS).toBeGreaterThan(1)
+    expect(shot.rangeM).toBeLessThan(0.6 * framingRangeM(r))
+    expect(shot.rangeM).toBeLessThan(75e3)
+    expect(shot.view.headingDeg).toBe(framingView(r)!.headingDeg)
+    const p = buildSchedule(r, () => null).plume!
+    const end = plumeState(p, p.stabS)
+    expect(inShot(shot.rangeM, shot.view, 0, 0, 1, CLEAR_V)).toBe(true)
+    expect(inShot(shot.rangeM, shot.view, 0, end.centerZ + 1.3 * end.radiusV, 1, CLEAR_V)).toBe(true)
+    expect(inShot(shot.rangeM, shot.view, 1.3 * end.radiusH, end.centerZ, CLEAR)).toBe(true)
+  })
+
+  it('has no second shot for ground impacts', () => {
+    expect(postBurstShot(fixtureResult)).toBeNull()
   })
 })

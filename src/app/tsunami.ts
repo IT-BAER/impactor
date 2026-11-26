@@ -22,7 +22,8 @@ export interface TsunamiRun {
   sample(point: GeoPoint): { etaM: number; maxEtaM: number; arrivalS: number | null }
   /**
    * Amplitude calibration of the solver to the Collins & Melosh 2013 rim-wave law (src/ocean/calibration.ts), built in a
-   * worker; null until it is ready. sample, sampleAsync and the overlay are scaled once it is.
+   * worker; null until it is ready. The wave does not advance until the worker replies (about 0.5 s), so the overlay,
+   * the arrival test and every sample are calibrated from the first step; on a worker failure it runs uncalibrated.
    */
   readonly calibration: CalibrationTable | null
   /** Calibration factor of the cell containing the point; null until ready (1 outside the grid). */
@@ -50,9 +51,11 @@ export async function startTsunami(globe: GlobeApi, source: TsunamiSource, globa
   let sim = make()
   let calibration: CalibrationTable | null = null
   let scale: Float32Array | null = null
+  let waiting = true
   const worker = new Worker(new URL('../ocean/calibration.worker.ts', import.meta.url), { type: 'module' })
   worker.onmessage = (e: MessageEvent<CalibrationReply>) => {
     worker.terminate()
+    waiting = false
     if (e.data.type === 'error') {
       console.warn('tsunami: amplitude calibration failed:', e.data.message)
       return
@@ -65,8 +68,9 @@ export async function startTsunami(globe: GlobeApi, source: TsunamiSource, globa
   worker.onerror = (e) => {
     console.warn('tsunami: amplitude calibration worker failed:', e.message)
     worker.terminate()
+    waiting = false
   }
-  const request: CalibrationRequest = { source, grid: { width: grid.width, height: grid.height, westDeg: grid.westDeg, southDeg: grid.southDeg, eastDeg: grid.eastDeg, northDeg: grid.northDeg } }
+  const request: CalibrationRequest = { source, grid: { width: grid.width, height: grid.height, westDeg: grid.westDeg, southDeg: grid.southDeg, eastDeg: grid.eastDeg, northDeg: grid.northDeg }, dtS: sim.dtS }
   worker.postMessage(request)
   const factorAt = (point: GeoPoint): number | null => {
     if (!scale) return null
@@ -75,7 +79,8 @@ export async function startTsunami(globe: GlobeApi, source: TsunamiSource, globa
   }
   const scaled = (point: GeoPoint, v: { etaM: number; maxEtaM: number; arrivalS: number | null }) => {
     const f = factorAt(point) ?? 1
-    return { etaM: v.etaM * f, maxEtaM: v.maxEtaM * f, arrivalS: v.arrivalS }
+    const delay = calibration?.arrivalDelayS ?? 0
+    return { etaM: v.etaM * f, maxEtaM: v.maxEtaM * f, arrivalS: v.arrivalS === null ? null : v.arrivalS + delay }
   }
   let mode: 'eta' | 'max' = 'eta'
   const bounds = { westDeg: grid.westDeg, southDeg: grid.southDeg, eastDeg: grid.eastDeg, northDeg: grid.northDeg }
@@ -100,6 +105,7 @@ export async function startTsunami(globe: GlobeApi, source: TsunamiSource, globa
         globe.setOceanOverlay(null)
         return
       }
+      if (waiting) return
       if (tS < sim.timeS - sim.dtS) {
         sim.dispose()
         sim = make()
