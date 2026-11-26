@@ -7,6 +7,7 @@ import {
   Mesh,
   type ShaderMaterial,
 } from 'three'
+import { depthTwin, FX_DEPTH_ORDER } from './materials'
 
 type V3 = readonly [number, number, number]
 
@@ -224,6 +225,12 @@ export class TrailTube {
     this.mesh = new Mesh(g, material)
     this.mesh.name = name
     this.mesh.frustumCulled = false
+    // Child, so it follows the tube's visibility; shares geometry and uniforms.
+    const depth = new Mesh(g, depthTwin(material))
+    depth.name = `${name}-depth`
+    depth.frustumCulled = false
+    depth.renderOrder = FX_DEPTH_ORDER
+    this.mesh.add(depth)
   }
 
   update(nodes: TrailNodes): void {
@@ -238,5 +245,6 @@ export class TrailTube {
   dispose(): void {
     this.mesh.geometry.dispose()
     this.mesh.material.dispose()
+    for (const c of this.mesh.children) ((c as Mesh).material as ShaderMaterial).dispose()
   }
 }

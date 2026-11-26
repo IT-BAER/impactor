@@ -536,6 +536,11 @@ void main() {
   vec3 pm = rd * (tm + u.x + 0.5 * du) + uCamLocal;
   col *= mix(vF.x, vF.y, f) * smoothstep(0.0, 0.35 * r, pm.z - groundZ(pm.xy));
   float alpha = 1.0 - exp(-col);
+  #ifdef FX_DEPTH
+  if (alpha < 0.5) discard;
+  gl_FragColor = vec4(0.0);
+  return;
+  #endif
   if (alpha < 0.002) discard;
   // Lit like the smoke sprites: normal of the infinite cylinder where the ray enters it. The slab entry point
   // would lie on a joint plane for oblique rays and give every segment its own brightness step.
@@ -547,12 +552,38 @@ void main() {
   float lam = clamp(dot(nrm, uSunLocal) * 0.8 + 0.2, 0.0, 1.0);
   float fwd = pow(max(0.0, dot(rd, uSunLocal)), 8.0) * 0.6 * (1.0 - alpha);
   vec3 alb = mix(uAlbedoHigh, uAlbedoLow, mix(vMa.w, vMb.w, f)) * (0.8 + 0.4 * n0);
-  vec3 c = alb * (uSkyColor * (0.7 + 0.3 * nrm.z) + uSunColor * (lam + fwd));
+  // Sunlight reflected by the ground reaches the underside (Lambertian ground, albedo about 0.3 for land);
+  // without it the shadow side is lit by the sky alone and reads as a dark blue band.
+  float bounce = 0.3 * max(uSunLocal.z, 0.0) * max(-nrm.z, 0.0);
+  vec3 c = alb * (uSkyColor * (0.7 + 0.3 * nrm.z) + uSunColor * (lam + fwd + bounce));
   gl_FragColor = vec4(c * alpha, alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
 `
+
+/**
+ * Depth-only twin of a ray-marched effect material: writes depth where the effect is at least half opaque.
+ * The effects blend without depth, so the aerial-perspective pass would otherwise haze them with the depth of
+ * whatever lies behind (near the limb the far ground, so the effect fades into the haze). Draw it after all
+ * blended effects (renderOrder FX_DEPTH_ORDER); it shares the uniforms of the colour material.
+ */
+export function depthTwin(m: ShaderMaterial): ShaderMaterial {
+  const d = new ShaderMaterial({
+    vertexShader: m.vertexShader,
+    fragmentShader: m.fragmentShader,
+    uniforms: m.uniforms,
+    defines: { ...m.defines, FX_DEPTH: 1 },
+    side: m.side,
+  })
+  d.colorWrite = false
+  d.depthWrite = true
+  d.transparent = true
+  return d
+}
+
+/** Render order of depth twins: after every blended effect (the atmosphere runs as a post pass). */
+export const FX_DEPTH_ORDER = 10
 
 /** Dust trail tube (TrailTube in trail.ts); uCamLocal and uTime are set by the owner every update. */
 export function trailMaterial(shared: SharedUniforms, albedoHigh: readonly number[], albedoLow: readonly number[]): ShaderMaterial {
@@ -879,10 +910,12 @@ float shapeBall(vec3 p) {
   vec3 q = vec3(p.xy, p.z - uBall.x) / vec3(uBall.y, uBall.y, uBall.z);
   float e = 1.0 - length(q);
   if (uTorus <= 0.0) return e;
-  float t = 1.0 - length(vec2(length(q.xy) - 0.55, q.z * 1.15)) / 0.5;
-  // Rounded dome on top, vortex roll with the hollow underneath (inflow of the afterwinds) below.
-  float cap = mix(max(t, e - 0.85), e, smoothstep(-0.15, 0.35, q.z));
-  return mix(e, cap, uTorus);
+  // Vortex roll: a tube of round cross-section in metres (not in the flattened q space), so the rolled-under rim
+  // shows a rounded lobe from the side. Dome on top, hollow underneath (inflow of the afterwinds).
+  float a = min(0.38 * uBall.y, 0.95 * uBall.z);
+  float t = 1.0 - length(vec2(length(p.xy) - (uBall.y - a), p.z - uBall.x)) / a;
+  float dome = mix(e - 0.85, e, smoothstep(-0.15, 0.35, q.z));
+  return mix(e, max(t, dome), uTorus);
 }
 
 float shapeStem(vec3 p) {
@@ -916,42 +949,33 @@ float shapeDensity(vec3 p) {
   return smoothstep(-0.1, 0.3, shapeBall(p)) * uBall.w + smoothstep(-0.1, 0.3, shapeStem(p)) * uStem.z;
 }
 
-vec2 boxHit(vec3 ro, vec3 rd) {
+vec2 boxHit(vec3 ro, vec3 rd, vec3 c, vec3 h) {
   vec3 inv = 1.0 / rd;
-  vec3 t0 = (uBoxCenter - uBoxHalf - ro) * inv;
-  vec3 t1 = (uBoxCenter + uBoxHalf - ro) * inv;
+  vec3 t0 = (c - h - ro) * inv;
+  vec3 t1 = (c + h - ro) * inv;
   vec3 tmin = min(t0, t1);
   vec3 tmax = max(t0, t1);
   return vec2(max(max(tmin.x, tmin.y), tmin.z), min(min(tmax.x, tmax.y), tmax.z));
 }
 
-void main() {
-  #include <logdepthbuf_fragment>
-  vec3 ro = uCamLocal;
-  vec3 rd = normalize(vLocal - uCamLocal);
-  rd = sign(rd) * max(abs(rd), vec3(1e-6));
-  vec2 h = boxHit(ro, rd);
-  float t0 = max(h.x, 0.0);
-  float t1 = h.y;
-  if (rd.z < 0.0) t1 = min(t1, (groundZ(uBoxHalf.xy) - ro.z) / rd.z);
-  if (t1 <= t0) discard;
+float ph0;
+float ph1;
+float ph2;
+
+// Front-to-back march over [t0, t1]; dt is per interval, so a thin stem gets as many samples as the ball.
+void march(vec3 ro, vec3 rd, float t0, float t1, inout vec3 col, inout float T) {
+  if (t1 <= t0 || T < 0.01) return;
   float dt = (t1 - t0) / float(STEPS);
   float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   float t = t0 + dt * jitter;
-  float mu = dot(rd, uSunLocal);
-  float g = 0.35;
-  float ph0 = hg(g, mu);
-  float ph1 = hg(0.5 * g, mu);
-  float ph2 = hg(0.25 * g, mu);
   float lightStep = 0.35 * uBall.z;
-  vec3 col = vec3(0.0);
-  float T = 1.0;
   for (int i = 0; i < STEPS; i++) {
     vec3 p = ro + rd * t;
     float core;
     float sig = density(p, core);
     if (sig > 0.0) {
       float a = 1.0 - exp(-sig * dt);
+      #ifndef FX_DEPTH
       float od = 0.0;
       #if LIGHT_STEPS > 0
       for (int j = 1; j <= LIGHT_STEPS; j++) od += shapeDensity(p + uSunLocal * (lightStep * float(j)));
@@ -962,16 +986,65 @@ void main() {
       vec3 emit = mix(uHotEdge, uHotCore, core * core) * uHotness * step(1e-3, core);
       vec3 scat = uAlbedo * (uSkyColor + uSunColor * lt) * (1.0 - 0.8 * uHotness);
       col += T * a * (emit + scat);
+      #endif
       T *= 1.0 - a;
-      if (T < 0.01) break;
+      if (T < 0.01) return;
     }
     t += dt;
   }
+}
+
+void main() {
+  #include <logdepthbuf_fragment>
+  vec3 ro = uCamLocal;
+  vec3 rd = normalize(vLocal - uCamLocal);
+  rd = sign(rd) * max(abs(rd), vec3(1e-6));
+  vec2 h = boxHit(ro, rd, uBoxCenter, uBoxHalf);
+  float tMin = max(h.x, 0.0);
+  float tMax = h.y;
+  if (rd.z < 0.0) tMax = min(tMax, (groundZ(uBoxHalf.xy) - ro.z) / rd.z);
+  if (tMax <= tMin) discard;
+  // The box holds both the ball and the stem; marching all of it undersamples a narrow stem (hatched bands).
+  vec2 ib = boxHit(ro, rd, vec3(0.0, 0.0, uBall.x), vec3(1.3 * uBall.yy, 1.3 * uBall.z));
+  ib = vec2(max(ib.x, tMin), min(ib.y, tMax));
+  vec2 is = vec2(1.0, 0.0);
+  if (uStem.z > 0.0) {
+    float sr = 1.5 * uStem.x;
+    float sTop = uStem.y + sr;
+    is = boxHit(ro, rd, vec3(0.0, 0.0, 0.5 * sTop - 0.5 * sr), vec3(sr, sr, 0.5 * sTop + 0.5 * sr));
+    is = vec2(max(is.x, tMin), min(is.y, tMax));
+  }
+  bool hb = ib.y > ib.x;
+  bool hs = is.y > is.x;
+  if (!hb && !hs) discard;
+  float mu = dot(rd, uSunLocal);
+  float g = 0.35;
+  ph0 = hg(g, mu);
+  ph1 = hg(0.5 * g, mu);
+  ph2 = hg(0.25 * g, mu);
+  vec3 col = vec3(0.0);
+  float T = 1.0;
+  if (hb && hs && is.x <= ib.y && ib.x <= is.y) {
+    march(ro, rd, min(ib.x, is.x), max(ib.y, is.y), col, T);
+  } else if (hb && hs) {
+    vec2 first = ib.x < is.x ? ib : is;
+    vec2 second = ib.x < is.x ? is : ib;
+    march(ro, rd, first.x, first.y, col, T);
+    march(ro, rd, second.x, second.y, col, T);
+  } else {
+    vec2 one = hb ? ib : is;
+    march(ro, rd, one.x, one.y, col, T);
+  }
   float alpha = 1.0 - T;
+  #ifdef FX_DEPTH
+  if (alpha < 0.5) discard;
+  gl_FragColor = vec4(0.0);
+  #else
   if (alpha < 0.002) discard;
   gl_FragColor = vec4(min(col, vec3(MAX_RADIANCE)), alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
+  #endif
 }
 `
 

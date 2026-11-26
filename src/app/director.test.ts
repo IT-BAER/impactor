@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ImpactResult } from '../contracts'
 import { fixtureResult } from '../ui/fixtures'
+import { buildSchedule, plumeState } from '../effects/schedule'
 import { framingRangeM, framingView, simulationWindowS } from './director'
 
 const q = (value: number) => ({ value, unit: 'm' as const, source: { id: 't' } })
@@ -43,12 +44,60 @@ describe('simulationWindowS', () => {
   })
 })
 
+/** Case A: 60 m stony at 17 km/s, 35 degrees, airburst at 7.88 km releasing 11.7 Mt; straight entry at constant speed. */
+function caseA(): ImpactResult {
+  const angle = (35 * Math.PI) / 180
+  const v = 17_000
+  const burst = 7880
+  const profile = Array.from({ length: 41 }, (_, i) => {
+    const alt = 100e3 - (i / 40) * (100e3 - burst)
+    return { tS: -(alt - burst) / (v * Math.sin(angle)), altitudeM: alt, velocityMS: v, diameterM: 60, energyLossJPerM: 1e9 }
+  })
+  return variant({
+    regime: 'airburst',
+    crater: null,
+    fireball: null,
+    scenario: { ...fixtureResult.scenario, entry: { velocityMS: v, angleDeg: 35, azimuthDeg: 90 } },
+    entry: { ...fixtureResult.entry, airburstAltitudeM: q(burst), releasedEnergyJ: { ...q(4.9e16), unit: 'J' }, profile },
+  })
+}
+
+/**
+ * Whether a point is inside the launch frame: `lateralM` across the view (the entry path runs across it), at height
+ * `heightM` above the target. Camera: 45 degree vertical field of view, 16:9, looking at targetHeightM from rangeM.
+ */
+function inFrame(r: ImpactResult, lateralM: number, heightM: number): boolean {
+  const range = framingRangeM(r)
+  const v = framingView(r)!
+  const p = (-v.pitchDeg * Math.PI) / 180
+  const camZ = v.targetHeightM + range * Math.sin(p)
+  const d = range * Math.cos(p)
+  const dz = heightM - camZ
+  const depth = d * Math.cos(p) - dz * Math.sin(p)
+  const ys = (d * Math.sin(p) + dz * Math.cos(p)) / depth
+  const t = Math.tan((22.5 * Math.PI) / 180)
+  return depth > 0 && Math.abs(ys) <= t && Math.abs(lateralM / depth) <= t * (16 / 9)
+}
+
 describe('framingView', () => {
-  it('aims above a low airburst so the incoming trail is in frame', () => {
-    const r = variant({ regime: 'airburst', crater: null, fireball: null, entry: { ...fixtureResult.entry, airburstAltitudeM: q(8000) } })
-    expect(framingView(r)).toEqual({ headingDeg: 0, pitchDeg: -15, targetHeightM: 15700 })
-      const high = variant({ regime: 'airburst', crater: null, fireball: null, entry: { ...fixtureResult.entry, airburstAltitudeM: q(40e3) } })
-      expect(framingView(high)!.targetHeightM).toBe(40e3)
+  it('frames the airburst entry from 4 s before the burst, the ground and the cloud top at the end of its rise', () => {
+    const r = caseA()
+    const angle = (35 * Math.PI) / 180
+    const headAlt = 7880 + 4 * 17_000 * Math.sin(angle)
+    expect(inFrame(r, 4 * 17_000 * Math.cos(angle), headAlt)).toBe(true)
+    expect(inFrame(r, 0, 0)).toBe(true)
+    const p = buildSchedule(r, () => null).plume!
+    const end = plumeState(p, p.stabS)
+    expect(inFrame(r, 0, end.centerZ + 1.3 * end.radiusV)).toBe(true)
+    expect(inFrame(r, 1.3 * end.radiusH, end.centerZ)).toBe(true)
+    // Not wider than needed: the head 6 s out is already beyond the frame edge.
+    expect(inFrame(r, 6 * 17_000 * Math.cos(angle), 7880 + 6 * 17_000 * Math.sin(angle))).toBe(false)
+  })
+
+  it('looks across the entry path at a shallow pitch for an airburst', () => {
+    const v = framingView(caseA())!
+    expect(v.headingDeg).toBe(180)
+    expect(v.pitchDeg).toBe(-15)
   })
 
   it('has no side view at planet scale and steepens for regional events', () => {

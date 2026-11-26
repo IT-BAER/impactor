@@ -1,7 +1,7 @@
 import { BackSide, BoxGeometry, FrontSide, Mesh, type ShaderMaterial, type Vector3 } from 'three'
 import { blackbodyRadiance } from './blackbody'
 import type { EffectBudget } from './budgets'
-import { type SharedUniforms, volumeMaterial } from './materials'
+import { depthTwin, FX_DEPTH_ORDER, type SharedUniforms, volumeMaterial } from './materials'
 import type { PlumeState } from './schedule'
 
 const rgb: [number, number, number] = [0, 0, 0]
@@ -9,6 +9,8 @@ const rgb: [number, number, number] = [0, 0, 0]
 /** Ray-marched cloud (ellipsoid ball plus optional stem) inside a box fitted every update. */
 export class VolumeObject {
   readonly mesh: Mesh<BoxGeometry, ShaderMaterial>
+  /** Depth-only child for the aerial-perspective pass (see depthTwin). */
+  private readonly depth: Mesh<BoxGeometry, ShaderMaterial>
 
   constructor(shared: SharedUniforms, budget: EffectBudget, name: string, albedo: readonly [number, number, number]) {
     const m = volumeMaterial(shared, budget.volumeSteps, budget.lightSteps, budget.noiseOctaves)
@@ -16,6 +18,11 @@ export class VolumeObject {
     this.mesh = new Mesh(new BoxGeometry(2, 2, 2), m)
     this.mesh.name = name
     this.mesh.frustumCulled = false
+    this.depth = new Mesh(this.mesh.geometry, depthTwin(m))
+    this.depth.name = `${name}-depth`
+    this.depth.frustumCulled = false
+    this.depth.renderOrder = FX_DEPTH_ORDER
+    this.mesh.add(this.depth)
   }
 
   /** phase drives the noise drift; it must be a pure function of tS. */
@@ -48,10 +55,13 @@ export class VolumeObject {
     // Inside the box the front faces are behind the camera: draw back faces without depth test.
     this.mesh.material.side = inside ? BackSide : FrontSide
     this.mesh.material.depthTest = !inside
+    this.depth.material.side = this.mesh.material.side
+    this.depth.material.depthTest = !inside
   }
 
   dispose(): void {
     this.mesh.geometry.dispose()
     this.mesh.material.dispose()
+    this.depth.material.dispose()
   }
 }

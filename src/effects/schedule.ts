@@ -53,6 +53,20 @@ const EXCAVATED_VOLUME_FRAC = 0.1
 const TARGET_DENSITY_KG_M3 = 2500
 /** Ejecta mass landing beyond range x falls as (x / R_t)^-3mu/2 with mu = 0.4 (Housen et al. 1983 point-source scaling). */
 const EJECTA_RANGE_EXPONENT = 0.6
+/**
+ * Ejecta in flight lie on a 45 degree inverted cone (Oberbeck 1975, Moon 12, 91; Melosh 1989, ch. 6): a particle
+ * launched at 45 degrees with speed v is at height (v / v_base - 1) x g t^2 / 2 up the sheet, where v_base is the
+ * speed landing now. The ejected mass faster than v falls as v^-3mu (Housen and Holsapple 2011, Icarus 211, 856,
+ * mu = 0.4), so the drawn sheet ends where the faster quarter of the mass in flight begins: k = 0.25^(-1/(3 mu)).
+ */
+const CURTAIN_TOP_SPEED_RATIO = Math.pow(0.25, -1 / (3 * 0.4))
+/** Condensation (Wilson) cloud lifetime at 21 kt: Crossroads Baker, a few seconds, at maximum extent near 9 s
+ * (Shurcliff 1947, Bombs at Bikini, p. 115; DNA EM-1). Blast times scale with W^(1/3) (Glasstone and Dolan 1977, 3.60). */
+const WILSON_CLOUD_END_S_21KT = 10
+/** Peak opacity of the condensation shell at its Fresnel edge. */
+const SHELL_PEAK_ALPHA = 0.16
+/** The shell is a hemisphere in the flat ENU frame; beyond a few hundred km the curved ground breaks that. */
+const SHELL_MAX_M = 400_000
 
 export type SubEffect =
   | 'entryHead'
@@ -308,6 +322,8 @@ export interface ShockParams {
   endS: number
   endShellM: number
   skirtStrength: number
+  /** End of the condensation (Wilson) cloud. */
+  shellEndS: number
 }
 
 export interface EjectaParams {
@@ -449,6 +465,7 @@ export function buildSchedule(result: ImpactResult, front: FrontFn): Schedule {
         endS,
         endShellM,
         skirtStrength: result.regime === 'ground' ? 1 : Math.exp(-burstAltM / (3 * scaleM)),
+        shellEndS: WILSON_CLOUD_END_S_21KT * Math.cbrt(result.entry.releasedEnergyJ.value / 4.184e12 / 21),
       }
     }
   }
@@ -728,10 +745,26 @@ export function curtainState(e: EjectaParams, tS: number, front: FrontFn): Curta
   const rim = Rt * Math.pow(Math.min(1, t / e.excavationS), 0.4)
   const f = e.table ? front('ejecta', t) : 0.5 * G * t * t
   const baseRadiusM = Math.min(e.maxRangeM, Math.max(rim, f ?? 0))
-  const heightM = 0.8 * baseRadiusM
+  const heightM = Math.min(BALLISTIC_TOP_CAP_M, (CURTAIN_TOP_SPEED_RATIO - 1) * 0.5 * G * t * t)
   // The last, thinnest part of the curtain thins out over the final quarter of the modelled range.
   const alpha = e.strength * smooth(0, 0.05 * e.excavationS, t) * (1 - smooth(0.75 * e.maxRangeM, e.maxRangeM, baseRadiusM))
   return { baseRadiusM, heightM, alpha, tau: curtainOpticalDepth(Rt, baseRadiusM) }
+}
+
+/**
+ * Opacity of the thin condensation shell: it forms once the shock leaves the fireball, thins as it grows and is
+ * gone after the Wilson-cloud lifetime (the negative phase has passed and the air has warmed again).
+ */
+export function condensationShellAlpha(s: ShockParams, rs: number | null, tS: number): number {
+  if (rs === null || tS >= s.shellEndS) return 0
+  const L = s.scaleM
+  return (
+    SHELL_PEAK_ALPHA *
+    smooth(L, 1.6 * L, rs) *
+    Math.exp(-Math.max(0, rs - 1.6 * L) / (6 * L)) *
+    (1 - smooth(0.5 * SHELL_MAX_M, SHELL_MAX_M, rs)) *
+    (1 - smooth(0.5 * s.shellEndS, s.shellEndS, tS))
+  )
 }
 
 /** 3D radius of the shock shell around the burst point. */

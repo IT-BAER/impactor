@@ -6,7 +6,18 @@ import { createImpactVisual } from './index'
 import { blackbodyLuminanceRel } from './blackbody'
 import { billboardBasis, capsuleFlux, chainHalfLength, EMISSIVE_DISC_FLUX, EMISSIVE_LINE_FLUX, EMISSIVE_TAIL, emissiveFalloff } from './sprites'
 import { TRAIL_SEG_STRIDE, trailColumn, TrailNodes, trailSegments } from './trail'
-import { activeEffects, buildSchedule, curtainState, flashCurve, plumeState, type SubEffect, trailOpticalDepth, visualFireball } from './schedule'
+import {
+  activeEffects,
+  buildSchedule,
+  condensationShellAlpha,
+  curtainState,
+  flashCurve,
+  plumeState,
+  shockShellRadiusM,
+  type SubEffect,
+  trailOpticalDepth,
+  visualFireball,
+} from './schedule'
 
 function fixture(id: string): ImpactResult {
   const f = effectsFixtures().find((x) => x.id === id)
@@ -201,6 +212,33 @@ describe('physical visual quantities', () => {
     expect(at(0.9).tau).toBeLessThan(near.tau)
     expect(at(0.97).alpha).toBeLessThan(0.5 * at(0.6).alpha)
     expect(at(0.6).alpha).toBeGreaterThan(0.5)
+  })
+
+  it('the ejecta curtain is a 45 degree ballistic cone whose top holds the fastest quarter of the ejecta in flight', () => {
+    const r = fixture('stony1kmLand')
+    const front = fixtureFrontRadiusM(r)
+    const e = buildSchedule(r, front).ejecta!
+    // Base particles have flown g t^2 / 2; speeds up to k v_base with k = 0.25^(-1 / 3 mu), mu = 0.4.
+    const k = Math.pow(0.25, -1 / 1.2)
+    for (const t of [10, 25, 40]) {
+      const cs = curtainState(e, t, front)
+      expect(cs.heightM / ((k - 1) * 0.5 * 9.81 * t * t)).toBeCloseTo(1, 6)
+    }
+    expect(curtainState(e, 0, front).heightM).toBe(0)
+  })
+
+  it('the condensation (Wilson) cloud is gone after its few-second lifetime, scaled by the cube root of the yield', () => {
+    const r = structuredClone(fixture('airburst20m'))
+    r.fireball = null
+    r.entry.releasedEnergyJ.value = 11_700 * 4.184e12
+    const front = fixtureFrontRadiusM(r)
+    const sp = buildSchedule(r, front).shock!
+    expect(sp.shellEndS).toBeCloseTo(10 * Math.cbrt(11_700 / 21), 6)
+    const alpha = (t: number) => condensationShellAlpha(sp, shockShellRadiusM(sp, t, front), t)
+    const peak = Math.max(...[2, 4, 8, 16, 24].map(alpha))
+    expect(peak).toBeGreaterThan(0.05)
+    expect(alpha(sp.shellEndS)).toBe(0)
+    expect(alpha(120)).toBe(0)
   })
 })
 
