@@ -1,48 +1,13 @@
 import { WebGLRenderer } from 'three'
 import type { GeoGrid, WaveSimulation } from '../src/contracts/ocean'
-import type { TsunamiSource } from '../src/contracts/impact'
 import { createCpuWaveSolverFactory } from '../src/ocean/cpu/solver'
 import { createGpuWaveSolverFactory, isGpuWaveSimulation } from '../src/ocean/gpu/solver'
+import { HARNESS_HEIGHT, HARNESS_WIDTH, harnessBasin, harnessSource } from '../src/ocean/testGrids'
 
-// Synthetic basin: 4000 m abyssal plain, a shelf rising to a coast in the east, three islands.
-const W = 256
-const H = 128
-const bounds = { westDeg: -20, eastDeg: 20, southDeg: -10, northDeg: 10 }
+const W = HARNESS_WIDTH
+const H = HARNESS_HEIGHT
 
-function basin(): GeoGrid {
-  const data = new Float32Array(W * H)
-  const dLon = (bounds.eastDeg - bounds.westDeg) / W
-  const dLat = (bounds.northDeg - bounds.southDeg) / H
-  const islands = [
-    { lon: 0, lat: 3, r: 0.8 },
-    { lon: 4, lat: -4, r: 0.6 },
-    { lon: -2, lat: -6, r: 0.5 },
-  ]
-  for (let j = 0; j < H; j++) {
-    const lat = bounds.northDeg - (j + 0.5) * dLat
-    for (let i = 0; i < W; i++) {
-      const lon = bounds.westDeg + (i + 0.5) * dLon
-      const shelf = Math.min(1, Math.max(0, (lon - 8) / 6))
-      let z = -4000 + shelf * 3950 + (lon > 15 ? 4000 : 0)
-      for (const s of islands) {
-        const r2 = ((lon - s.lon) ** 2 + (lat - s.lat) ** 2) / (s.r * s.r)
-        z += 4300 * Math.exp(-r2)
-      }
-      data[j * W + i] = z
-    }
-  }
-  return { width: W, height: H, ...bounds, data }
-}
-
-const source: TsunamiSource = {
-  center: { latDeg: 0, lonDeg: -8 },
-  waterDepthM: 4000,
-  cavityRadiusM: 60_000,
-  cavityDepthM: 1000,
-  rimAmplitudeM: { value: 1000, unit: 'm', source: { id: 'ward-asphaug-2000' } },
-  source: { id: 'ward-asphaug-2000' },
-  confidence: 'low',
-}
+const source = harnessSource()
 const options = { arrivalThresholdM: 0.1, manningN: 0.025 }
 
 function draw(canvasId: string, grid: GeoGrid, eta: Float32Array, scaleM: number): void {
@@ -76,7 +41,7 @@ function timedRun(sim: WaveSimulation, steps: number, dtS: number): { stepsPerS:
 
 function run(): void {
   const steps = Number(new URLSearchParams(location.search).get('steps') ?? 400)
-  const grid = basin()
+  const grid = harnessBasin()
   const cpu = createCpuWaveSolverFactory().create(grid, source, options)
   const renderer = new WebGLRenderer({ antialias: false })
   const gpu = createGpuWaveSolverFactory(renderer).create(grid, source, options)

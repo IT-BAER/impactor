@@ -21,5 +21,7 @@ export default defineConfig({
     environment: 'node',
     include: ['src/**/*.test.ts', 'scripts/**/*.test.ts'],
     passWithNoTests: true,
+    // CPU solver tests run several seconds each; the 5 s default fails them under load.
+    testTimeout: 30_000,
   },
 })

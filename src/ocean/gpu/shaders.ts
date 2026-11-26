@@ -139,50 +139,55 @@ float tN(int i, int row) {
   return n * n / df;
 }
 
+// Single exit per function: ANGLE/D3D warns about early returns in these as uninitialized results.
 float momentumM(int i, int j) {
+  float result = 0.0;
   int iL = col(i - 1);
   int iR = col(i);
+  float d = mFaceDepth(i, j);
   if (iL < 0 || iR < 0) {
     int ic = iL < 0 ? iR : iL;
-    if (!wetAt(ic, j)) return 0.0;
-    return (iL < 0 ? -1.0 : 1.0) * sqrt(uG * depthAt(ic, j)) * etaAt(ic, j);
+    if (wetAt(ic, j)) result = (iL < 0 ? -1.0 : 1.0) * sqrt(uG * depthAt(ic, j)) * etaAt(ic, j);
+  } else if (d > 0.0) {
+    float m0 = mFlux(i, j);
+    float nBar = nAtM(i, j);
+    vec4 r = rowAt(j);
+    float dxM = uRadius * r.r * uDLon;
+    float rhs = -uG * d * (etaAt(iR, j) - etaAt(iL, j)) / dxM + r.b * nBar;
+    if (uNonlinear) {
+      float dq = m0 >= 0.0 ? qM(i, j) - qM(i - 1, j) : qM(i + 1, j) - qM(i, j);
+      float ds = nBar >= 0.0 ? sM(i, j) - sM(i, j + 1) : sM(i, j - 1) - sM(i, j);
+      rhs -= dq / dxM + ds / (uRadius * uDLat);
+    }
+    float fric = uN2 > 0.0 ? uG * uN2 * sqrt(m0 * m0 + nBar * nBar) / pow(d, 7.0 / 3.0) : 0.0;
+    result = (m0 + uDt * rhs) / (1.0 + uDt * fric);
   }
-  float d = mFaceDepth(i, j);
-  if (d == 0.0) return 0.0;
-  float m0 = mFlux(i, j);
-  float nBar = nAtM(i, j);
-  vec4 r = rowAt(j);
-  float dxM = uRadius * r.r * uDLon;
-  float rhs = -uG * d * (etaAt(iR, j) - etaAt(iL, j)) / dxM + r.b * nBar;
-  if (uNonlinear) {
-    float dq = m0 >= 0.0 ? qM(i, j) - qM(i - 1, j) : qM(i + 1, j) - qM(i, j);
-    float ds = nBar >= 0.0 ? sM(i, j) - sM(i, j + 1) : sM(i, j - 1) - sM(i, j);
-    rhs -= dq / dxM + ds / (uRadius * uDLat);
-  }
-  float fric = uN2 > 0.0 ? uG * uN2 * sqrt(m0 * m0 + nBar * nBar) / pow(d, 7.0 / 3.0) : 0.0;
-  return (m0 + uDt * rhs) / (1.0 + uDt * fric);
+  return result;
 }
 
 float momentumN(int i, int j) {
+  float result = 0.0;
   if (j == 0 || j == uH) {
     int jc = j == 0 ? 0 : uH - 1;
-    if (!wetAt(i, jc)) return 0.0;
-    return (j == 0 ? 1.0 : -1.0) * sqrt(uG * depthAt(i, jc)) * etaAt(i, jc);
+    if (wetAt(i, jc)) result = (j == 0 ? 1.0 : -1.0) * sqrt(uG * depthAt(i, jc)) * etaAt(i, jc);
+  } else {
+    float d = nFaceDepth(i, j);
+    if (d > 0.0) {
+      float n0 = nRaw(i, j);
+      float mBar = mAtN(i, j);
+      vec4 r = rowAt(j);
+      float dyM = uRadius * uDLat;
+      float rhs = -uG * d * (etaAt(i, j - 1) - etaAt(i, j)) / dyM - r.a * mBar;
+      if (uNonlinear) {
+        float dp = mBar >= 0.0 ? pN(i, j) - pN(i - 1, j) : pN(i + 1, j) - pN(i, j);
+        float dt2 = n0 >= 0.0 ? tN(i, j) - tN(i, j + 1) : tN(i, j - 1) - tN(i, j);
+        rhs -= dp / (uRadius * r.g * uDLon) + dt2 / dyM;
+      }
+      float fric = uN2 > 0.0 ? uG * uN2 * sqrt(n0 * n0 + mBar * mBar) / pow(d, 7.0 / 3.0) : 0.0;
+      result = (n0 + uDt * rhs) / (1.0 + uDt * fric);
+    }
   }
-  float d = nFaceDepth(i, j);
-  if (d == 0.0) return 0.0;
-  float n0 = nRaw(i, j);
-  float mBar = mAtN(i, j);
-  vec4 r = rowAt(j);
-  float dyM = uRadius * uDLat;
-  float rhs = -uG * d * (etaAt(i, j - 1) - etaAt(i, j)) / dyM - r.a * mBar;
-  if (uNonlinear) {
-    float dp = mBar >= 0.0 ? pN(i, j) - pN(i - 1, j) : pN(i + 1, j) - pN(i, j);
-    float dt2 = n0 >= 0.0 ? tN(i, j) - tN(i, j + 1) : tN(i, j - 1) - tN(i, j);
-    rhs -= dp / (uRadius * r.g * uDLon) + dt2 / dyM;
-  }
-  float fric = uN2 > 0.0 ? uG * uN2 * sqrt(n0 * n0 + mBar * mBar) / pow(d, 7.0 / 3.0) : 0.0;
-  return (n0 + uDt * rhs) / (1.0 + uDt * fric);
+  return result;
 }
 
 void main() {

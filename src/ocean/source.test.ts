@@ -27,10 +27,10 @@ function centreDistanceM(i: number, j: number): number {
 }
 
 describe('cavityInitialEta (Ward & Asphaug 2000 parabolic cavity)', () => {
-  it('has the requested depth and radius and conserves volume', () => {
+  it('has the requested depth and radius and conserves volume (unsmoothed profile)', () => {
     const rC = 20_000
     const dC = 500
-    const eta = cavityInitialEta(grid, makeSource(centre.latDeg, centre.lonDeg, rC, dC, 4000), wetMask(grid, 80))
+    const eta = cavityInitialEta(grid, makeSource(centre.latDeg, centre.lonDeg, rC, dC, 4000), wetMask(grid, 80), 5, 0)
     const dx = 0.02 * (Math.PI / 180) * 6_371_000
     let minEta = Infinity
     let maxEta = -Infinity
@@ -52,6 +52,24 @@ describe('cavityInitialEta (Ward & Asphaug 2000 parabolic cavity)', () => {
     expect(Math.abs(v.net) / -v.neg).toBeLessThan(1e-9)
     // Paraboloid cavity volume pi D R^2 / 2.
     expect(-v.neg / ((Math.PI * dC * rC * rC) / 2)).toBeCloseTo(1, 1)
+  })
+
+  it('smooths by default within a few cells of the rim, keeping depth within 10 % and zero volume', () => {
+    const rC = 20_000
+    const dC = 500
+    const eta = cavityInitialEta(grid, makeSource(centre.latDeg, centre.lonDeg, rC, dC, 4000), wetMask(grid, 80))
+    const dx = 0.02 * (Math.PI / 180) * 6_371_000
+    let minEta = Infinity
+    for (let j = 0; j < grid.height; j++) {
+      for (let i = 0; i < grid.width; i++) {
+        const e = eta[j * grid.width + i]!
+        minEta = Math.min(minEta, e)
+        if (centreDistanceM(i, j) > Math.SQRT2 * rC + 6 * dx) expect(e).toBe(0)
+      }
+    }
+    expect(Math.abs(minEta / -dC - 1)).toBeLessThan(0.1)
+    const v = volumes(eta)
+    expect(Math.abs(v.net) / -v.neg).toBeLessThan(1e-9)
   })
 
   it('widens an unresolved cavity to the minimum radius keeping its volume', () => {

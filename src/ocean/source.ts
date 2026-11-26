@@ -14,12 +14,15 @@ const DEG = Math.PI / 180
  * the summed volume over wet cells is exactly zero (rim cells on land are lost).
  * A cavity narrower than minRadiusCells cells is widened to that radius with
  * D_c' = D_c (R_c / R_c')^2 and rescaled to the true cavity volume pi D_c R_c^2 / 2.
+ * The profile then gets smoothingPasses volume-conserving 1-2-1 passes: the sharp rim edge and an
+ * unresolved cavity otherwise seed 2-cell modes the C-grid cannot carry away (see noise.test.ts).
  */
 export function cavityInitialEta(
   grid: GeoGrid,
   source: TsunamiSource,
   wet: Uint8Array,
-  minRadiusCells = 3,
+  minRadiusCells = 5,
+  smoothingPasses = 4,
 ): Float64Array {
   const { width, height } = grid
   const eta = new Float64Array(width * height)
@@ -37,26 +40,35 @@ export function cavityInitialEta(
   const dC = dTrue * (rTrue / rC) ** 2
   const rD = Math.SQRT2 * rC
 
-  // Rows within reach; columns are filtered by the exact distance.
+  // Rows within reach plus the filter spread; columns are filtered by the exact distance.
   const reachDeg = rD / (EARTH_RADIUS_M * DEG)
-  const j0 = Math.max(0, Math.floor((grid.northDeg - (source.center.latDeg + reachDeg)) / dLatDeg))
-  const j1 = Math.min(height - 1, Math.ceil((grid.northDeg - (source.center.latDeg - reachDeg)) / dLatDeg))
-  const cells: number[] = []
-  const areas: number[] = []
+  const j0 = Math.max(0, Math.floor((grid.northDeg - (source.center.latDeg + reachDeg)) / dLatDeg) - smoothingPasses)
+  const j1 = Math.min(
+    height - 1,
+    Math.ceil((grid.northDeg - (source.center.latDeg - reachDeg)) / dLatDeg) + smoothingPasses,
+  )
   for (let j = j0; j <= j1; j++) {
     const lat = rowLatDeg(grid, j)
-    const area = cellAreaM2(grid, j)
     for (let i = 0; i < width; i++) {
       const k = j * width + i
       if (!wet[k]) continue
       const r = greatCircleDistanceM(source.center, { latDeg: lat, lonDeg: grid.westDeg + (i + 0.5) * dLonDeg })
-      if (r > rD) continue
-      eta[k] = Math.max(-dC * (1 - (r * r) / (rC * rC)), grid.data[k]!)
-      cells.push(k)
-      areas.push(area)
+      if (r <= rD) eta[k] = Math.max(-dC * (1 - (r * r) / (rC * rC)), grid.data[k]!)
     }
   }
+  smoothConservative(grid, eta, wet, smoothingPasses, j0, j1)
 
+  const cells: number[] = []
+  const areas: number[] = []
+  for (let j = j0; j <= j1; j++) {
+    for (let i = 0; i < width; i++) {
+      const k = j * width + i
+      if (eta[k] === 0) continue
+      eta[k] = Math.max(eta[k]!, grid.data[k]!)
+      cells.push(k)
+      areas.push(cellAreaM2(grid, j))
+    }
+  }
   const sums = () => {
     let neg = 0
     let pos = 0
@@ -79,4 +91,51 @@ export function cavityInitialEta(
     for (const k of cells) if (eta[k]! > 0) eta[k] = eta[k]! * scale
   }
   return eta
+}
+
+/**
+ * Volume-conserving 1-2-1 (Shapiro) filter over wet cells, rows jA..jB: each pass zeroes the
+ * 2-cell mode, which the C-grid cannot propagate (zero group velocity) and would leave behind.
+ */
+export function smoothConservative(
+  grid: GeoGrid,
+  eta: Float64Array,
+  wet: Uint8Array,
+  passes: number,
+  jA = 0,
+  jB = grid.height - 1,
+): void {
+  const { width: w } = grid
+  const periodic = Math.abs(grid.eastDeg - grid.westDeg - 360) < 1e-9
+  const area = new Float64Array(grid.height)
+  for (let j = jA; j <= jB; j++) area[j] = cellAreaM2(grid, j)
+  const delta = new Float64Array(eta.length)
+  for (let p = 0; p < passes; p++) {
+    for (let dir = 0; dir < 2; dir++) {
+      delta.fill(0, jA * w, (jB + 1) * w)
+      for (let j = jA; j <= jB; j++) {
+        for (let i = 0; i < w; i++) {
+          const k = j * w + i
+          if (!wet[k]) continue
+          let kn: number
+          let aN: number
+          if (dir === 0) {
+            if (i + 1 < w) kn = k + 1
+            else if (periodic) kn = j * w
+            else continue
+            aN = area[j]!
+          } else {
+            if (j + 1 > jB) continue
+            kn = k + w
+            aN = area[j + 1]!
+          }
+          if (!wet[kn]) continue
+          const flux = 0.25 * (eta[kn]! - eta[k]!) * Math.min(area[j]!, aN)
+          delta[k] = delta[k]! + flux / area[j]!
+          delta[kn] = delta[kn]! - flux / aN
+        }
+      }
+      for (let k = jA * w; k < (jB + 1) * w; k++) eta[k] = eta[k]! + delta[k]!
+    }
+  }
 }

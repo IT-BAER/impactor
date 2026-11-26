@@ -3,7 +3,9 @@ import { createCpuWaveSolverFactory } from './solver'
 import { cellAreaM2, greatCircleDistanceM } from '../grid'
 import { EARTH_RADIUS_M, GRAVITY_M_S2 } from '../constants'
 import { makeGrid, makeSource } from '../testGrids'
+import { cavityInitialEta } from '../source'
 import type { GeoGrid } from '../../contracts/ocean'
+import type { TsunamiSource } from '../../contracts/impact'
 
 const noFriction = { arrivalThresholdM: 0.01, manningN: 0 }
 const dummySource = makeSource(0, 0, 10_000, 100, 4000)
@@ -147,8 +149,10 @@ describe('CPU shallow-water solver', () => {
     const grid = makeGrid(240, 240, { westDeg: 0, eastDeg: 4.8, southDeg: -2.4, northDeg: 2.4 }, () => -depthM)
     const centre = { lonDeg: 120.5 * 0.02, latDeg: 2.4 - 120.5 * 0.02 }
     const rC = 30_000
-    // Threshold near a third of the local leading crest (about 11 m here); see the report.
-    const sim = createCpuWaveSolverFactory().create(grid, makeSource(centre.latDeg, centre.lonDeg, rC, 100, depthM), {
+    // Unsmoothed W&A profile so the source edge is exactly sqrt(2) R_c; threshold near a third
+    // of the local leading crest (about 11 m here); see the report.
+    const exact = { initialCondition: (g: GeoGrid, s: TsunamiSource, w: Uint8Array) => cavityInitialEta(g, s, w, 5, 0) }
+    const sim = createCpuWaveSolverFactory(exact).create(grid, makeSource(centre.latDeg, centre.lonDeg, rC, 100, depthM), {
       arrivalThresholdM: 4,
       manningN: 0,
     })
