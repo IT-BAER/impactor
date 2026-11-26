@@ -1,0 +1,9 @@
+[
+  { "objectId": "bennu", "file": "bennu.glb", "credit": "NASA 3D Resources, Bennu", "sourceUrl": "https://science.nasa.gov/resource/bennu-3d-model", "licence": "Public domain (NASA)", "triangles": 2692, "bytes": 179712 },
+  { "objectId": "itokawa", "file": "itokawa.glb", "credit": "NASA 3D Resources, Itokawa", "sourceUrl": "https://science.nasa.gov/?p=140307", "licence": "Public domain (NASA)", "triangles": 2646, "bytes": 113976 },
+  { "objectId": "vesta", "file": "vesta.glb", "credit": "NASA 3D Resources, Vesta", "sourceUrl": "https://science.nasa.gov/resource/vesta-3d-model", "licence": "Public domain (NASA)", "triangles": 34560, "bytes": 828408 },
+  { "objectId": "ceres", "file": "ceres.glb", "credit": "NASA 3D Resources, Ceres", "sourceUrl": "https://science.nasa.gov/resource/ceres-3d-model", "licence": "Public domain (NASA)", "triangles": 20508, "bytes": 507908 },
+  { "objectId": "moon", "file": "moon.glb", "credit": "NASA Scientific Visualization Studio, Moon (LRO data)", "sourceUrl": "https://svs.gsfc.nasa.gov/14959/", "licence": "Public domain (NASA)", "triangles": 23232, "bytes": 865308 },
+  { "objectId": "iss", "file": "iss.glb", "credit": "NASA 3D Resources, International Space Station (B)", "sourceUrl": "https://assets.science.nasa.gov/content/dam/science/cds/3d/resources/model/international-space-station-(iss)-(b)/International%20Space%20Station%20(ISS)%20(B).glb", "licence": "Public domain (NASA)", "triangles": 29791, "bytes": 198004 },
+  { "objectId": "voyager", "file": "voyager.glb", "credit": "NASA 3D Resources, Voyager Probe (A)", "sourceUrl": "https://assets.science.nasa.gov/content/dam/science/cds/3d/resources/model/voyager-probe-(a)/Voyager%20Probe%20(A).glb", "licence": "Public domain (NASA)", "triangles": 29911, "bytes": 315440 }
+]

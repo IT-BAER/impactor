@@ -1,0 +1,25 @@
+.app-object-preview {
+  margin: 0 0 8px;
+}
+
+.app-object-preview canvas {
+  display: block;
+  width: 288px;
+  max-width: 100%;
+  aspect-ratio: 288 / 160;
+  border: 1px solid var(--ui-border);
+  border-radius: 4px;
+  background: rgba(4, 6, 9, 0.6);
+}
+
+.app-object-credit {
+  margin: -4px 0 8px;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-object-credit a {
+  color: var(--ui-accent-strong);
+}
