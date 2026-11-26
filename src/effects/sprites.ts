@@ -65,18 +65,8 @@ export function emissiveFalloff(r2: number): number {
 /** Integral of emissiveFalloff over the unit disc, and across a unit-half-width line (per unit length). */
 export const EMISSIVE_DISC_FLUX = 0.51732
 export const EMISSIVE_LINE_FLUX = 0.74602
-/** Distance (in half widths) past the core end where the emissive or the mean smoke profile falls to 1/2. */
+/** Distance (in half widths) past the core end where the emissive profile falls to 1/2. */
 export const EMISSIVE_TAIL = 0.34
-export const SMOKE_TAIL = 0.71
-/** CPU mirror of the SMOKE_FRAG noise-path density at mean noise (n = 0.5), r2 in units of the half width. */
-export function smokeMeanDensity(r2: number): number {
-  if (r2 >= 1) return 0
-  const t = Math.min(1, Math.max(0, ((1 - r2) * 0.95 - 0.12) / 0.7))
-  return t * t * (3 - 2 * t)
-}
-
-/** Along-axis integral of the mean smoke density over both round ends, in half widths. */
-export const SMOKE_END_LENGTH = 1.4
 
 /** Emitted flux of a capsule sprite (half width w, half length l >= w) at unit colour. */
 export function capsuleFlux(w: number, l: number): number {

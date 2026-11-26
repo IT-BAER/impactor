@@ -201,7 +201,6 @@ const SMOKE_FRAG = /* glsl */ `
 ${FRAG_HEAD}
 uniform sampler2D uSmokeAtlas;
 uniform float uSmokeAtlasOn;
-uniform float uAtlas;
 void main() {
   #include <logdepthbuf_fragment>
   vec2 q = capsuleUv(vUv, vCap);
@@ -209,21 +208,16 @@ void main() {
   if (r2 >= 1.0) discard;
   float d = 1.0 - r2;
   float dens;
-  if (uSmokeAtlasOn * uAtlas > 0.5) {
-    // One puff tile per discrete sprite (ejecta, rings), picked and mirrored by the seed. Chained trail
-    // sprites never use it: the tiles are isolated puffs with empty rims and would break the chain into beads.
+  if (uSmokeAtlasOn > 0.5) {
+    // One puff tile per sprite, picked and mirrored by the seed.
     float tile = floor(fract(vSeed * 7.31 + 0.13) * 64.0);
     vec2 st = vUv * vec2(fract(vSeed * 3.7) < 0.5 ? -0.5 : 0.5, 0.5) + 0.5;
     dens = texture(uSmokeAtlas, (vec2(mod(tile, 8.0), floor(tile / 8.0)) + st) / 8.0).a;
   } else {
-    // Elongated sprites (and the fallback) use 3D noise in units of the half width, so it is not stretched.
+    // Fallback before the atlas loads: 3D noise in units of the half width erodes the outline.
     vec3 np = vec3(vec2(vUv.x / (1.0 - vCap), vUv.y) * 0.42, 0.0) + vec3(vSeed, vSeed * 1.31, vSeed * 0.77);
     float n = texture(uNoise, np).r * 0.65 + texture(uNoise, np * 2.07 + 0.37).r * 0.35;
-    // Discrete puffs: noise erodes the outline. Chained trail sprites: noise only scales the density, so the
-    // extent stays the mean profile and neighbours keep overlapping (see chainHalfLength).
-    dens = uAtlas > 0.5
-      ? smoothstep(0.0, 0.7, d * (0.35 + 1.2 * n) - 0.12)
-      : smoothstep(0.0, 0.7, d * 0.95 - 0.12) * clamp(0.45 + 1.1 * n, 0.0, 1.2);
+    dens = smoothstep(0.0, 0.7, d * (0.35 + 1.2 * n) - 0.12);
   }
   float a = clamp(vColor.a * dens, 0.0, 1.0) * smoothstep(0.0, 0.35 * vHalfW, vLocalZ);
   if (a < 0.002) discard;
@@ -336,7 +330,7 @@ function spriteMaterial(vertexShader: string, kind: SpriteKind, shared: SharedUn
 }
 
 export function cpuSpriteMaterial(kind: SpriteKind, shared: SharedUniforms): ShaderMaterial {
-  return spriteMaterial(CPU_SPRITE_VERT, kind, shared, { uAtlas: { value: 0 } }, kind === 'emissive' ? 1.5 : 0)
+  return spriteMaterial(CPU_SPRITE_VERT, kind, shared, {}, kind === 'emissive' ? 1.5 : 0)
 }
 
 export function ballisticMaterial(shared: SharedUniforms, albedo: Vector3): ShaderMaterial {
@@ -352,7 +346,6 @@ export function ballisticMaterial(shared: SharedUniforms, albedo: Vector3): Shad
       uRise: { value: 0 },
       uAlpha: { value: 0 },
       uAlbedo: { value: albedo },
-      uAtlas: { value: 1 },
     },
     0,
   )
@@ -370,10 +363,217 @@ export function ringMaterial(shared: SharedUniforms, albedo: Vector3): ShaderMat
       uSize: { value: 0 },
       uAlpha: { value: 0 },
       uAlbedo: { value: albedo },
-      uAtlas: { value: 1 },
     },
     0,
   )
+}
+
+const TRAIL_VARYINGS = /* glsl */ `
+varying vec3 vRel;
+varying vec4 vA;
+varying vec4 vB;
+varying vec4 vNa;
+varying vec4 vNb;
+varying vec4 vMa;
+varying vec4 vMb;
+varying vec2 vF;
+`
+
+// Bounding quad of a tube segment in radii: room for the noisy outline (up to 1.25 r) and tilted joint planes.
+const TRAIL_BOUND = '1.45'
+
+// Positions are relative to the camera (uCamLocal), so the fragment ray starts at the origin.
+const TRAIL_VERT = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+attribute vec4 iA;
+attribute vec4 iB;
+attribute vec4 iNa;
+attribute vec4 iNb;
+attribute vec4 iMa;
+attribute vec4 iMb;
+attribute vec2 iF;
+uniform vec3 uCamLocal;
+uniform float uPxAngle;
+uniform float uMinPx;
+${TRAIL_VARYINGS}
+void main() {
+  vec3 a = iA.xyz - uCamLocal;
+  vec3 b = iB.xyz - uCamLocal;
+  // Below the pixel floor the tube is drawn wider and thinner, so its width-integrated column is kept.
+  float ra = max(iA.w, uPxAngle * length(a) * uMinPx);
+  float rb = max(iB.w, uPxAngle * length(b) * uMinPx);
+  vec3 nm = normalize(a + b);
+  vec3 d = b - a;
+  vec3 ax = d - dot(d, nm) * nm;
+  if (dot(ax, ax) < 1e-8 * dot(d, d) + 1e-6) ax = cross(nm, abs(nm.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0));
+  ax = normalize(ax);
+  vec3 side = normalize(cross(ax, nm));
+  float R = ${TRAIL_BOUND} * max(ra, rb);
+  vRel = (position.x < 0.0 ? a : b) + (ax * position.x + side * position.y) * R;
+  vA = vec4(a, ra);
+  vB = vec4(b, rb);
+  vNa = vec4(iNa.xyz, iNa.w * iA.w / ra);
+  vNb = vec4(iNb.xyz, iNb.w * iB.w / rb);
+  vMa = iMa;
+  vMb = iMb;
+  vF = iF;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(vRel + uCamLocal, 1.0);
+  #include <logdepthbuf_vertex>
+}
+`
+
+// Tube: density sigma0 (1 - d^2/r^2) marched along the view ray, clipped to the slab between the segment's joint
+// planes (noise-free analytic reference: trailColumn in trail.ts). The noise lives in material
+// coordinates (undrifted path position plus the offset across the tube in radii), rotated off the texture axes so
+// the tiling noise never repeats along the trail.
+const TRAIL_FRAG = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+${GLSL_CONSTS}
+uniform sampler3D uNoise;
+uniform vec3 uSunLocal;
+uniform vec3 uSunColor;
+uniform vec3 uSkyColor;
+uniform vec3 uCamLocal;
+uniform vec3 uAlbedoHigh;
+uniform vec3 uAlbedoLow;
+uniform float uTime;
+${TRAIL_VARYINGS}
+const mat3 NOISE_ROT = mat3(0.4926, 0.7926, -0.3593, -0.6365, 0.6097, 0.4724, 0.5935, -0.0040, 0.8049);
+// Material metres across the tube per tube radius.
+const float CROSS_M = 900.0;
+const int TRAIL_STEPS = 8;
+
+void clipPlane(float g0, float g1, bool open, inout vec2 u) {
+  if (abs(g1) < 1e-9) {
+    if (open ? g0 <= 0.0 : g0 < 0.0) u.y = -1e30;
+  } else if (g1 > 0.0) {
+    u.x = max(u.x, -g0 / g1);
+  } else {
+    u.y = min(u.y, -g0 / g1);
+  }
+}
+
+// Ray interval (u from tm) inside radius r and between the segment's joint planes; false if empty.
+bool chord(float r, float tm, vec3 rd, vec3 a, vec3 b, float A, float B, float C, out vec2 u) {
+  u = vec2(-tm, 1e30);
+  if (A > 1e-8) {
+    float disc = B * B - 4.0 * A * (C - r * r);
+    if (disc <= 0.0) return false;
+    float q = sqrt(disc);
+    u = vec2(max(u.x, (-B - q) / (2.0 * A)), (-B + q) / (2.0 * A));
+  } else if (C >= r * r) {
+    return false;
+  }
+  clipPlane(tm * dot(rd, vNa.xyz) - dot(a, vNa.xyz), dot(rd, vNa.xyz), false, u);
+  clipPlane(dot(b, vNb.xyz) - tm * dot(rd, vNb.xyz), -dot(rd, vNb.xyz), true, u);
+  return u.y > u.x;
+}
+
+float billow(vec3 m) {
+  vec3 q = NOISE_ROT * (m + vec3(0.0, 0.0, 2.0 * uTime));
+  return texture(uNoise, q / 2300.0).r * 0.6 + texture(uNoise, q.yzx / 870.0 + 0.37).r * 0.4;
+}
+
+// Material coordinate of a camera-relative point p near the segment.
+vec3 material(vec3 p, vec3 a, vec3 d, float L, out float f) {
+  f = clamp(dot(p - a, d) / (L * L), 0.0, 1.0);
+  vec3 rad = p - (a + d * f);
+  return mix(vMa.xyz, vMb.xyz, f) + rad * (CROSS_M / mix(vA.w, vB.w, f));
+}
+
+void main() {
+  #include <logdepthbuf_fragment>
+  vec3 rd = normalize(vRel);
+  vec3 a = vA.xyz;
+  vec3 b = vB.xyz;
+  vec3 d = b - a;
+  float L = length(d);
+  vec3 e = d / L;
+  float tm = 0.5 * (dot(a, rd) + dot(b, rd));
+  vec3 w = rd * tm - 0.5 * (a + b);
+  float we = dot(w, e);
+  float be = dot(rd, e);
+  vec3 wp = w - we * e;
+  vec3 rp = rd - be * e;
+  float A = dot(rp, rp);
+  float B = 2.0 * dot(wp, rp);
+  float C = dot(wp, wp);
+  vec2 u;
+  // Bound of the noisy outline (radius x 1.3), clipped to this segment's slab.
+  if (!chord(1.3 * max(vA.w, vB.w), tm, rd, a, b, A, B, C, u)) discard;
+  // Midpoint march through the slab. Every sample takes radius, tau and noise from its own position, so the
+  // density is one continuous field of position and the joints between segments cannot show.
+  float du = u.y - u.x;
+  float col = 0.0;
+  float nsum = 0.0;
+  float f = 0.0;
+  float rn = 0.0;
+  for (int i = 0; i < TRAIL_STEPS; i++) {
+    vec3 p = rd * (tm + u.x + (float(i) + 0.5) / float(TRAIL_STEPS) * du);
+    float fi;
+    vec3 m = material(p, a, d, L, fi);
+    float ri = mix(vA.w, vB.w, fi);
+    vec3 rad = p - (a + d * fi);
+    float nl = billow(m);
+    // Outline noise scales the local radius by s; sigma0 / s^2 keeps the width-integrated mass of the model.
+    float s = 0.7 + 0.6 * nl;
+    float prof = max(0.0, 1.0 - dot(rad, rad) / (ri * ri * s * s));
+    float sigma0 = 4.0 * mix(vNa.w, vNb.w, fi) / (PI * ri * s * s);
+    col += sigma0 * prof * max(0.0, 1.0 + 2.6 * (nl - 0.5));
+    nsum += nl;
+    f += fi;
+    rn += ri;
+  }
+  col *= du / float(TRAIL_STEPS);
+  f /= float(TRAIL_STEPS);
+  rn /= float(TRAIL_STEPS);
+  float n0 = nsum / float(TRAIL_STEPS);
+  float r = rn;
+  // Fades scale the density, not the alpha: a ray crossing two slabs would otherwise get more opacity than one
+  // crossing a single slab, and the trail shows a rib per segment.
+  vec3 pm = rd * (tm + u.x + 0.5 * du) + uCamLocal;
+  col *= mix(vF.x, vF.y, f) * smoothstep(0.0, 0.35 * r, pm.z - groundZ(pm.xy));
+  float alpha = 1.0 - exp(-col);
+  if (alpha < 0.002) discard;
+  // Lit like the smoke sprites: normal of the infinite cylinder where the ray enters it. The slab entry point
+  // would lie on a joint plane for oblique rays and give every segment its own brightness step.
+  float uc = A > 1e-8 ? -0.5 * B / A : 0.0;
+  vec3 radial = (wp + rp * uc) / (1.3 * r);
+  float q2 = min(dot(radial, radial), 1.0);
+  vec3 rpn = A > 1e-8 ? rp / sqrt(A) : rd;
+  vec3 nrm = normalize(radial - rpn * sqrt(1.0 - q2));
+  float lam = clamp(dot(nrm, uSunLocal) * 0.8 + 0.2, 0.0, 1.0);
+  float fwd = pow(max(0.0, dot(rd, uSunLocal)), 8.0) * 0.6 * (1.0 - alpha);
+  vec3 alb = mix(uAlbedoHigh, uAlbedoLow, mix(vMa.w, vMb.w, f)) * (0.8 + 0.4 * n0);
+  vec3 c = alb * (uSkyColor * (0.7 + 0.3 * nrm.z) + uSunColor * (lam + fwd));
+  gl_FragColor = vec4(c * alpha, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`
+
+/** Dust trail tube (TrailTube in trail.ts); uCamLocal and uTime are set by the owner every update. */
+export function trailMaterial(shared: SharedUniforms, albedoHigh: readonly number[], albedoLow: readonly number[]): ShaderMaterial {
+  const m = new ShaderMaterial({
+    vertexShader: TRAIL_VERT,
+    fragmentShader: TRAIL_FRAG,
+    side: DoubleSide,
+    uniforms: {
+      uSunLocal: shared.uSunLocal,
+      uSunColor: shared.uSunColor,
+      uSkyColor: shared.uSkyColor,
+      uPxAngle: shared.uPxAngle,
+      uNoise: shared.uNoise,
+      uMinPx: { value: 1 },
+      uCamLocal: { value: new Vector3() },
+      uTime: { value: 0 },
+      uAlbedoHigh: { value: new Vector3(albedoHigh[0], albedoHigh[1], albedoHigh[2]) },
+      uAlbedoLow: { value: new Vector3(albedoLow[0], albedoLow[1], albedoLow[2]) },
+    },
+  })
+  return premultiplied(m)
 }
 
 const SURFACE_VARYINGS = /* glsl */ `

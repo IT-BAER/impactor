@@ -4,7 +4,8 @@ import type { EffectContext, ImpactResult, QualityPreset } from '../contracts'
 import { effectsFixtures, fixtureFrontRadiusM } from './fixtures'
 import { createImpactVisual } from './index'
 import { blackbodyLuminanceRel } from './blackbody'
-import { billboardBasis, capsuleFlux, chainHalfLength, EMISSIVE_DISC_FLUX, EMISSIVE_LINE_FLUX, EMISSIVE_TAIL, emissiveFalloff, SMOKE_END_LENGTH, SMOKE_TAIL, smokeMeanDensity } from './sprites'
+import { billboardBasis, capsuleFlux, chainHalfLength, EMISSIVE_DISC_FLUX, EMISSIVE_LINE_FLUX, EMISSIVE_TAIL, emissiveFalloff } from './sprites'
+import { TRAIL_SEG_STRIDE, trailColumn, TrailNodes, trailSegments } from './trail'
 import { activeEffects, buildSchedule, curtainState, flashCurve, plumeState, type SubEffect, trailOpticalDepth, visualFireball } from './schedule'
 
 function fixture(id: string): ImpactResult {
@@ -342,33 +343,148 @@ describe('billboard basis', () => {
     }
   })
 
-  it('a chain of dust capsules stays continuous as the trail spreads past the node spacing', () => {
-    let end = 0
-    const N = 20000
-    for (let i = 0; i < N; i++) end += (smokeMeanDensity(Math.pow(-1 + (2 * (i + 0.5)) / N, 2)) * 2) / N
-    expect(SMOKE_END_LENGTH).toBeCloseTo(end, 1)
-    // Node spacing 1140 m (Chelyabinsk-like path, medium budget) against trail radii from fresh to well spread.
-    for (const r of [150, 400, 750, 1013, 2500]) {
-      const spacing = 1140
-      const core = chainHalfLength(spacing, r, SMOKE_TAIL) - r
-      const along = (x: number): number => {
-        let sum = 0
-        for (let k = -8; k <= 8; k++) {
-          const ux = Math.max(0, Math.abs(x - k * spacing) - core) / r
-          sum += smokeMeanDensity(ux * ux)
-        }
-        return sum
-      }
-      let lo = Infinity
-      let hi = 0
-      for (let i = 0; i <= 100; i++) {
-        const v = along((i / 100) * spacing)
-        lo = Math.min(lo, v)
-        hi = Math.max(hi, v)
-      }
-      // No gap: the density never drops below one core; overlap ripple stays bounded (the mean is normalised by share).
-      expect(lo).toBeGreaterThan(0.9)
-      expect(hi).toBeLessThan(1.8 * lo)
+})
+
+describe('dust trail tube', () => {
+  type V = [number, number, number]
+  const SPACING = 1140
+  // Nodes along a path in the x-z plane at 30 km; bend = heading change per node (rad).
+  const nodes = (count: number, r: (i: number) => number, tau: number, bend = 0): TrailNodes => {
+    const b = new TrailNodes(count)
+    let x = 0
+    let z = 30_000
+    let h = 0
+    for (let i = 0; i < count; i++) {
+      b.push(x, 0, z, x, 0, z, r(i), tau, 1, i / count)
+      x += SPACING * Math.cos(h)
+      z += SPACING * Math.sin(h)
+      h += bend
     }
+    return b
+  }
+  const column = (seg: Float32Array, count: number, ro: V, rd: V): number => {
+    let s = 0
+    for (let k = 0; k < count; k++) s += trailColumn(seg, k, ro, rd)
+    return s
+  }
+  const at = (seg: Float32Array, k: number, o: number): number => seg[k * TRAIL_SEG_STRIDE + o]!
+
+  it('segments chain node to node: each joint shares position, radius, plane, tau, anchor and fade', () => {
+    const b = nodes(12, (i) => 300 + 40 * i, 2, 0.03)
+    const seg = new Float32Array(12 * TRAIL_SEG_STRIDE)
+    const n = trailSegments(b, seg)
+    expect(n).toBe(11)
+    for (let k = 0; k < n; k++) {
+      expect([at(seg, k, 0), at(seg, k, 1), at(seg, k, 2)]).toEqual([b.p[3 * k]!, b.p[3 * k + 1]!, b.p[3 * k + 2]!].map((x) => Math.fround(x)))
+      // Joint planes face along the path on both sides of the joint.
+      const ex = at(seg, k, 4) - at(seg, k, 0)
+      const ez = at(seg, k, 6) - at(seg, k, 2)
+      expect(ex * at(seg, k, 8) + ez * at(seg, k, 10)).toBeGreaterThan(0)
+      expect(ex * at(seg, k, 12) + ez * at(seg, k, 14)).toBeGreaterThan(0)
+      expect(Math.hypot(at(seg, k, 8), at(seg, k, 9), at(seg, k, 10))).toBeCloseTo(1, 6)
+      if (k + 1 < n) {
+        // End of segment k (offsets 4..7, 12..15, 20..23, 25) equals the start of segment k + 1 (0..3, 8..11, 16..19, 24).
+        for (const [eo, so] of [[4, 0], [5, 1], [6, 2], [7, 3], [12, 8], [13, 9], [14, 10], [15, 11], [20, 16], [21, 17], [22, 18], [23, 19], [25, 24]] as const) {
+          expect(at(seg, k, eo)).toBe(at(seg, k + 1, so))
+        }
+      }
+    }
+  })
+
+  it('a straight tube shows the same column at every point along it, joints included', () => {
+    const r = 750
+    const tau = 1.5
+    const b = nodes(10, () => r, tau)
+    const seg = new Float32Array(10 * TRAIL_SEG_STRIDE)
+    const n = trailSegments(b, seg)
+    // Perpendicular through the axis of a parabolic-density cylinder: 16 tau / (3 pi).
+    const centre = (16 * tau) / (3 * Math.PI)
+    for (let i = 0; i <= 60; i++) {
+      const x = 2 * SPACING + (i / 60) * 3 * SPACING
+      expect(column(seg, n, [x, -200_000, 30_000], [0, 1, 0]) / centre).toBeCloseTo(1, 4)
+    }
+  })
+
+  it('the width-integrated column equals 2 r times the trail optical-depth model (mass is kept)', () => {
+    const r = 900
+    const tau = trailOpticalDepth(5e11, r)
+    const b = nodes(6, () => r, tau)
+    const seg = new Float32Array(6 * TRAIL_SEG_STRIDE)
+    const n = trailSegments(b, seg)
+    let sum = 0
+    const N = 4000
+    for (let i = 0; i < N; i++) {
+      const d = -r + (2 * r * (i + 0.5)) / N
+      sum += (column(seg, n, [2.5 * SPACING, -200_000, 30_000 + d], [0, 1, 0]) * 2 * r) / N
+    }
+    expect(sum / (2 * r) / tau).toBeCloseTo(1, 3)
+  })
+
+  it('end-on, the column is the axial integral of the whole tube, without gaps or double counting', () => {
+    const r = 600
+    const tau = 0.8
+    const count = 9
+    const b = nodes(count, () => r, tau)
+    const seg = new Float32Array(count * TRAIL_SEG_STRIDE)
+    const n = trailSegments(b, seg)
+    const sigma0 = (4 * tau) / (Math.PI * r)
+    const len = (count - 1) * SPACING
+    expect(column(seg, n, [-50_000, 0, 30_000], [1, 0, 0]) / (sigma0 * len)).toBeCloseTo(1, 4)
+    // Off axis at d = r / 2: density 1 - 1/4.
+    expect(column(seg, n, [-50_000, 0, 30_000 + r / 2], [1, 0, 0]) / (0.75 * sigma0 * len)).toBeCloseTo(1, 4)
+  })
+
+  it('a bent tube stays continuous across its joints for oblique rays', () => {
+    const b = nodes(14, (i) => 500 + 30 * i, 1, 0.035)
+    const seg = new Float32Array(14 * TRAIL_SEG_STRIDE)
+    const n = trailSegments(b, seg)
+    const dir: V = [0.35, 0.9, -0.25]
+    const l = Math.hypot(...dir)
+    const rd: V = [dir[0] / l, dir[1] / l, dir[2] / l]
+    // March the ray's target point along the axis across several joints in 5 m steps.
+    let prev = -1
+    let worst = 0
+    for (let k = 4; k < 9; k++) {
+      for (let s = 0; s < SPACING; s += 5) {
+        const f = s / SPACING
+        const px = b.p[3 * k]! + (b.p[3 * k + 3]! - b.p[3 * k]!) * f
+        const pz = b.p[3 * k + 2]! + (b.p[3 * k + 5]! - b.p[3 * k + 2]!) * f
+        const ro: V = [px - rd[0] * 1e5, -rd[1] * 1e5, pz - rd[2] * 1e5]
+        const c = column(seg, n, ro, rd)
+        expect(c).toBeGreaterThan(0.5)
+        if (prev > 0) worst = Math.max(worst, Math.abs(c / prev - 1))
+        prev = c
+      }
+    }
+    expect(worst).toBeLessThan(0.01)
+  })
+
+  it('the Chelyabinsk-like dust trail is one tube from its top into the rising airburst cloud', () => {
+    const r = fixture('airburst20m')
+    const s = buildSchedule(r, fixtureFrontRadiusM(r))
+    const ctx = makeCtx(r)
+    const v = createImpactVisual(ctx, r)
+    for (const t of [30, 120, 300]) {
+      v.update(t, 0)
+      let mesh: (Object3D & { geometry: { instanceCount: number; attributes: Record<string, { array: Float32Array }> } }) | null = null
+      ctx.root.traverse((o) => {
+        if (o.name === 'entry-dust') mesh = o as typeof mesh
+      })
+      expect(mesh).not.toBeNull()
+      const m = mesh!
+      const seg = m.geometry.attributes.iA!.array
+      const n = m.geometry.instanceCount
+      expect(n).toBeGreaterThan(50)
+      for (let k = 0; k + 1 < n; k++) {
+        for (let c = 0; c < 4; c++) expect(at(seg, k, 4 + c)).toBe(at(seg, k + 1, c))
+        const len = Math.hypot(at(seg, k, 4) - at(seg, k, 0), at(seg, k, 5) - at(seg, k, 1), at(seg, k, 6) - at(seg, k, 2))
+        expect(len).toBeLessThan(2 * SPACING)
+      }
+      // The lower end sits in the cloud centre (the plume volume is centred on the burst axis).
+      const st = plumeState(s.plume!, t)
+      const e = (n - 1) * TRAIL_SEG_STRIDE
+      expect(Math.hypot(seg[e + 4]!, seg[e + 5]!, seg[e + 6]! - st.centerZ)).toBeLessThan(1)
+    }
+    v.dispose()
   })
 })

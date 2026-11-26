@@ -1,7 +1,7 @@
-import { Group } from 'three'
+import { Group, type Vector3 } from 'three'
 import type { EntrySample } from '../contracts'
 import { blackbodyRadiance } from './blackbody'
-import { cpuSpriteMaterial } from './materials'
+import { cpuSpriteMaterial, trailMaterial } from './materials'
 import type { Frame, Part, PartEnv } from './part'
 import { mulberry32, seedFrom } from './rng'
 import {
@@ -19,7 +19,8 @@ import {
   VISUAL_ION_TAU_S,
   VISUAL_TRAIN_COOL_TAU_S,
 } from './schedule'
-import { capsuleFlux, chainHalfLength, EMISSIVE_TAIL, SMOKE_END_LENGTH, SMOKE_TAIL, SpriteBatch } from './sprites'
+import { capsuleFlux, chainHalfLength, EMISSIVE_TAIL, SpriteBatch } from './sprites'
+import { TrailNodes, TrailTube } from './trail'
 
 /** Sunlit meteoric smoke high on the path is pale grey; the energetic low part carries brown soot and dust. */
 const DUST_ALBEDO_HIGH = [0.5, 0.48, 0.45] as const
@@ -58,7 +59,11 @@ export function createEntry(env: PartEnv): Part {
   const n = profile.length >= 2 ? budget.trailNodes : 0
   const nf = s.breakupS !== null ? budget.fragments : 0
   const glow = new SpriteBatch(2 + nf + n, cpuSpriteMaterial('emissive', shared), 'entry-glow')
-  const dust = new SpriteBatch(Math.max(1, n), cpuSpriteMaterial('smoke', shared), 'entry-dust')
+  // Dust nodes: the path nodes, the burst point (L = 0) and the head while it flies.
+  const nd = n > 0 ? n + 1 : 0
+  const dust = new TrailTube(nd + 1, trailMaterial(shared, DUST_ALBEDO_HIGH, DUST_ALBEDO_LOW), 'entry-dust')
+  const dustNodes = new TrailNodes(nd + 1)
+  const dustU = dust.mesh.material.uniforms
   group.add(dust.mesh, glow.mesh)
 
   const smp: EntrySample = { tS: 0, altitudeM: 0, velocityMS: 0, diameterM: 0, energyLossJPerM: 0 }
@@ -71,19 +76,20 @@ export function createEntry(env: PartEnv): Part {
   for (const p of profile) maxLoss = Math.max(maxLoss, p.energyLossJPerM)
 
   const node = {
-    x: new Float64Array(n),
-    y: new Float64Array(n),
-    z: new Float64Array(n),
-    t: new Float64Array(n),
-    temp: new Float64Array(n),
-    glowR: new Float64Array(n),
-    trailR: new Float64Array(n),
-    loss: new Float64Array(n),
-    mix: new Float64Array(n),
+    x: new Float64Array(nd),
+    y: new Float64Array(nd),
+    z: new Float64Array(nd),
+    len: new Float64Array(nd),
+    t: new Float64Array(nd),
+    temp: new Float64Array(nd),
+    glowR: new Float64Array(nd),
+    trailR: new Float64Array(nd),
+    loss: new Float64Array(nd),
+    mix: new Float64Array(nd),
   }
   const pt: [number, number, number] = [0, 0, 0]
-  for (let i = 0; i < n; i++) {
-    const L = lengthTop * (1 - (i + 0.5) / n)
+  for (let i = 0; i < nd; i++) {
+    const L = i < n ? lengthTop * (1 - (i + 0.5) / n) : 0
     const alt = path.altitudeAtLength(L)
     const t = timeAtAltitude(profile, alt) ?? (alt >= topAlt ? (first?.tS ?? 0) : (last?.tS ?? 0))
     sampleProfile(profile, t, smp)
@@ -91,6 +97,7 @@ export function createEntry(env: PartEnv): Part {
     node.x[i] = pt[0]
     node.y[i] = pt[1]
     node.z[i] = pt[2]
+    node.len[i] = L
     node.t[i] = t
     node.temp[i] = headTemperatureK(smp.velocityMS)
     node.glowR[i] = headGlowRadiusM(smp)
@@ -119,7 +126,7 @@ export function createEntry(env: PartEnv): Part {
       const { tS: t, active } = f
       group.visible = active.entryHead || active.ionTrail || active.dustTrail
       glow.begin()
-      dust.begin()
+      dustNodes.clear()
       if (active.entryHead && sampleProfile(profile, t, smp)) {
         path.point(path.lengthAtAltitude(smp.altitudeM), pt)
         blackbodyRadiance(headTemperatureK(smp.velocityMS), 1, col)
@@ -173,50 +180,58 @@ export function createEntry(env: PartEnv): Part {
         }
       }
       if (active.dustTrail) {
-        for (let i = 0; i < n; i++) {
+        // The rising airburst cloud carries the low end of the trail (the burst point, L = 0) into its centre;
+        // the pull fades up the path over a few rise heights, so the tube bends instead of breaking.
+        let jx = 0
+        let jy = 0
+        let jz = 0
+        let jl = 1
+        let cloudR = 0
+        const pl = s.plume
+        const ageEnd = t - (node.t[nd - 1] ?? 0)
+        if (pl && t > 0 && ageEnd > 0) {
+          const st = plumeState(pl, t)
+          const [wx, wy] = windAt(node.z[nd - 1]!)
+          jx = -node.x[nd - 1]! - wx * ageEnd
+          jy = -node.y[nd - 1]! - wy * ageEnd
+          jz = st.centerZ - node.z[nd - 1]!
+          jl = Math.max(3 * pl.radiusM, 3 * Math.hypot(jx, jy, jz))
+          cloudR = 0.5 * st.radiusV
+        }
+        for (let i = 0; i < nd; i++) {
           const age = t - node.t[i]!
           if (age < 0) continue
-          const r = node.trailR[i]! + VISUAL_DUST_SPREAD_MS * age
-          // Capsules overlap where the trail is wider than the node spacing; the optical depth is split so the
-          // overlapping sprites add up to tau (premultiplied over-blending multiplies transmittances).
-          const hl = chainHalfLength(spacing, r, SMOKE_TAIL)
-          const share = Math.min(1, spacing / (2 * (hl - r) + SMOKE_END_LENGTH * r))
-          const tau = trailOpticalDepth(node.loss[i]!, r) * share
-          const a = Math.min(0.97, 1 - Math.exp(-tau)) * smooth(0, 1.5, age) * Math.exp(-age / VISUAL_DUST_TRAIL_TAU_S)
-          if (a < 0.004) continue
+          const k = 1 - smooth(0, jl, node.len[i]!)
+          const r0 = node.trailR[i]! + VISUAL_DUST_SPREAD_MS * age
+          const r = r0 + k * k * Math.max(0, cloudR - r0)
+          const fade = smooth(0, 1.5, age) * Math.exp(-age / VISUAL_DUST_TRAIL_TAU_S)
           const z = node.z[i]!
           const [wx, wy] = windAt(z)
-          // Wind shear bends the trail: the axis follows the drifted neighbours.
-          const j0 = Math.max(0, i - 1)
-          const j1 = Math.min(n - 1, i + 1)
-          const [w0x, w0y] = windAt(node.z[j0]!)
-          const [w1x, w1y] = windAt(node.z[j1]!)
-          const a0 = Math.max(0, t - node.t[j0]!)
-          const a1 = Math.max(0, t - node.t[j1]!)
-          const dx = node.x[j1]! + w1x * a1 - node.x[j0]! - w0x * a0
-          const dy = node.y[j1]! + w1y * a1 - node.y[j0]! - w0y * a0
-          const dz = node.z[j1]! - node.z[j0]!
-          const dl = Math.hypot(dx, dy, dz)
-          const k = dl > 0 ? hl / dl : 0
-          const m = node.mix[i]!
-          dust.push(
-            node.x[i]! + wx * age,
-            node.y[i]! + wy * age,
+          dustNodes.push(
+            node.x[i]! + wx * age + k * jx,
+            node.y[i]! + wy * age + k * jy,
+            z + k * jz,
+            node.x[i]!,
+            node.y[i]!,
             z,
-            dx * k,
-            dy * k,
-            dz * k,
             r,
-            DUST_ALBEDO_HIGH[0] + (DUST_ALBEDO_LOW[0] - DUST_ALBEDO_HIGH[0]) * m,
-            DUST_ALBEDO_HIGH[1] + (DUST_ALBEDO_LOW[1] - DUST_ALBEDO_HIGH[1]) * m,
-            DUST_ALBEDO_HIGH[2] + (DUST_ALBEDO_LOW[2] - DUST_ALBEDO_HIGH[2]) * m,
-            a,
-            (i * 0.137) % 1,
+            trailOpticalDepth(node.loss[i]!, r),
+            fade,
+            node.mix[i]!,
           )
         }
+        // Fresh dust right behind the head, transparent at age 0, so the tube ends at the head without a step.
+        if (active.entryHead && sampleProfile(profile, t, smp)) {
+          path.point(path.lengthAtAltitude(smp.altitudeM), pt)
+          const r = Math.max(trailRadiusM(smp), headGlowRadiusM(smp))
+          const m = maxLoss > 0 ? Math.sqrt(Math.max(0, smp.energyLossJPerM) / maxLoss) : 0
+          dustNodes.push(pt[0], pt[1], pt[2], pt[0], pt[1], pt[2], r, trailOpticalDepth(smp.energyLossJPerM, r), 0, m)
+        }
       }
+      dust.update(dustNodes)
+      ;(dustU.uCamLocal!.value as Vector3).copy(f.camLocal)
+      dustU.uTime!.value = t
       glow.end()
-      dust.end()
     },
     dispose(): void {
       glow.dispose()
