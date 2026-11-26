@@ -5,8 +5,8 @@ import { VolumeObject } from './volume'
 
 /** Rock dust and soot of an impact plume: dark brown-grey. */
 const ALBEDO_DUST = [0.34, 0.29, 0.24] as const
-/** Airburst cloud: soot, nitrogen dioxide and lofted dust give a grey-brown cap. */
-const ALBEDO_SMOKE = [0.4, 0.36, 0.32] as const
+/** Airburst cloud: condensed water in the rising cap with some meteoritic dust and soot, off-white. */
+const ALBEDO_SMOKE = [0.62, 0.58, 0.53] as const
 const ALBEDO_STEAM = [0.85, 0.86, 0.88] as const
 
 /** Fireball, buoyant rise, mushroom cloud or dust column, and the spreading long-term haze. */

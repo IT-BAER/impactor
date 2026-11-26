@@ -43,6 +43,16 @@ export const VISUAL_CLOUD_TAU_S = 600
 export const VISUAL_HAZE_TAU_S = 5400
 /** Fade time of lingering water spray and steam. */
 export const VISUAL_STEAM_TAU_S = 1200
+/**
+ * Effective mass extinction of the ejecta curtain: about 10 % of the mass in ~100 um fines (3 Q / (4 rho a)
+ * = 6 m^2/kg with Q = 2), coarse blocks add little cross-section. Order-of-magnitude estimate.
+ */
+const CURTAIN_EXTINCTION_M2_PER_KG = 1
+/** Excavated mass as rho x 0.1 D_t^3 (about a third of the transient cavity volume; Melosh 1989, ch. 5, order of magnitude). */
+const EXCAVATED_VOLUME_FRAC = 0.1
+const TARGET_DENSITY_KG_M3 = 2500
+/** Ejecta mass landing beyond range x falls as (x / R_t)^-3mu/2 with mu = 0.4 (Housen et al. 1983 point-source scaling). */
+const EJECTA_RANGE_EXPONENT = 0.6
 
 export type SubEffect =
   | 'entryHead'
@@ -277,6 +287,8 @@ export interface PlumeParams {
   ground: boolean
   water: boolean
   mushroom: boolean
+  /** Blown out of the atmosphere: ballistic rise instead of a buoyant one. */
+  ballistic: boolean
   stem: boolean
   stabHeightM: number
   liftS: number
@@ -409,6 +421,7 @@ export function buildSchedule(result: ImpactResult, front: FrontFn): Schedule {
       ground,
       water: water !== null,
       mushroom,
+      ballistic: blowout,
       stem: ground || (mushroom && burstAltM < 1.5 * R),
       stabHeightM,
       liftS,
@@ -556,6 +569,15 @@ function easeOut(x: number): number {
   return 1 - (1 - c) * (1 - c)
 }
 
+/**
+ * Fraction of the buoyant cloud rise: fast at first, then settling, like the 1 Mt cloud-rise table of
+ * Glasstone and Dolan 1977 (about 30 % at 1 min, 55 % at 2 min, 80 % at 4 min of a 10 min rise).
+ */
+function buoyantRise(x: number): number {
+  const c = clamp(x, 0, 1)
+  return (1 - Math.exp(-3 * c)) / (1 - Math.exp(-3))
+}
+
 function smooth(a: number, b: number, x: number): number {
   const t = clamp((x - a) / (b - a), 0, 1)
   return t * t * (3 - 2 * t)
@@ -583,7 +605,7 @@ export function plumeState(p: PlumeParams, tS: number): PlumeState {
   const R = p.radiusM
   const t = Math.max(0, tS)
   const grow = t < p.tMaxS ? Math.max(0.03, Math.pow(t / p.tMaxS, 0.4)) : Math.min(1.4, 1 + 0.08 * Math.log(t / p.tMaxS))
-  const e = easeOut((t - p.liftS) / p.riseS)
+  const e = p.ballistic ? easeOut((t - p.liftS) / p.riseS) : buoyantRise((t - p.liftS) / p.riseS)
   const centerZ = p.burstAltM + (p.stabHeightM - p.burstAltM) * e
   const r = R * grow * (1 + (p.mushroom ? 0.6 : 0.3) * e)
   let radiusH = r * (1 + (p.mushroom ? 0.8 : 0.2) * e)
@@ -683,7 +705,21 @@ export function ejectaArrivalS(e: EjectaParams, rangeM: number): number {
 export interface CurtainState {
   baseRadiusM: number
   heightM: number
+  /** Visibility envelope (onset, end fade, water damping), 0..1. */
   alpha: number
+  /** Optical depth through the sheet, normal to it. */
+  tau: number
+}
+
+/**
+ * Optical depth normal to the curtain with its base at range r: the mass still in flight, M_e (R_t / r)^0.6,
+ * spread over a 45 degree cone of area about 10 r^2, times the fines' mass extinction.
+ */
+export function curtainOpticalDepth(transientRadiusM: number, baseRadiusM: number): number {
+  const Rt = transientRadiusM
+  const r = Math.max(Rt, baseRadiusM)
+  const massKg = TARGET_DENSITY_KG_M3 * EXCAVATED_VOLUME_FRAC * Math.pow(2 * Rt, 3) * Math.pow(Rt / r, EJECTA_RANGE_EXPONENT)
+  return (CURTAIN_EXTINCTION_M2_PER_KG * massKg) / (10 * r * r)
 }
 
 export function curtainState(e: EjectaParams, tS: number, front: FrontFn): CurtainState {
@@ -693,8 +729,9 @@ export function curtainState(e: EjectaParams, tS: number, front: FrontFn): Curta
   const f = e.table ? front('ejecta', t) : 0.5 * G * t * t
   const baseRadiusM = Math.min(e.maxRangeM, Math.max(rim, f ?? 0))
   const heightM = 0.8 * baseRadiusM
-  const alpha = e.strength * 0.85 * Math.pow(Rt / Math.max(Rt, baseRadiusM), 1.3) * smooth(0, 0.05 * e.excavationS, t)
-  return { baseRadiusM, heightM, alpha: baseRadiusM >= e.maxRangeM ? 0 : alpha }
+  // The last, thinnest part of the curtain thins out over the final quarter of the modelled range.
+  const alpha = e.strength * smooth(0, 0.05 * e.excavationS, t) * (1 - smooth(0.75 * e.maxRangeM, e.maxRangeM, baseRadiusM))
+  return { baseRadiusM, heightM, alpha, tau: curtainOpticalDepth(Rt, baseRadiusM) }
 }
 
 /** 3D radius of the shock shell around the burst point. */

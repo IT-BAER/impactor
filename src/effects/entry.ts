@@ -19,7 +19,7 @@ import {
   VISUAL_ION_TAU_S,
   VISUAL_TRAIN_COOL_TAU_S,
 } from './schedule'
-import { SpriteBatch } from './sprites'
+import { capsuleFlux, chainHalfLength, EMISSIVE_TAIL, SMOKE_END_LENGTH, SMOKE_TAIL, SpriteBatch } from './sprites'
 
 /** Sunlit meteoric smoke high on the path is pale grey; the energetic low part carries brown soot and dust. */
 const DUST_ALBEDO_HIGH = [0.5, 0.48, 0.45] as const
@@ -29,6 +29,10 @@ const DISC_TO_SPRITE = 2.43
 /** Glare around a source brighter than the sky: forward scattering in the air plus the eye or lens point spread. */
 const AUREOLE_FRACTION = 1e-3
 const AUREOLE_SIZE = 2.5
+/** Core half length of the luminous head behind the shock front, in head half widths (visual estimate). */
+const HEAD_WAKE = 1.5
+/** Flux of the stretched head relative to the round sprite it replaces; colours are divided by it. */
+const HEAD_STRETCH_FLUX = capsuleFlux(1, 1 + HEAD_WAKE) / capsuleFlux(1, 1)
 /** Temperature the wake gas cools towards while it still glows (dull red). */
 const TRAIN_FLOOR_K = 900
 
@@ -130,23 +134,26 @@ export function createEntry(env: PartEnv): Part {
             const sn = Math.sin(fr.phi) * fr.r * spread
             const al = fr.along * 1.5 * spread
             const fwi = fw * fr.size
+            const cw = HEAD_WAKE * fwi
             glow.push(
-              pt[0] + e1[0] * c + e2[0] * sn + u[0] * al,
-              pt[1] + e1[1] * c + e2[1] * sn + u[1] * al,
-              pt[2] + e1[2] * c + e2[2] * sn + u[2] * al,
-              0,
-              0,
-              0,
+              pt[0] + e1[0] * c + e2[0] * sn + u[0] * (al + cw),
+              pt[1] + e1[1] * c + e2[1] * sn + u[1] * (al + cw),
+              pt[2] + e1[2] * c + e2[2] * sn + u[2] * (al + cw),
+              u[0] * (cw + fwi),
+              u[1] * (cw + fwi),
+              u[2] * (cw + fwi),
               fwi,
               col[0],
               col[1],
               col[2],
-              1 / (fr.size * fr.size),
+              1 / (fr.size * fr.size * HEAD_STRETCH_FLUX),
               0,
             )
           }
         } else {
-          glow.push(pt[0], pt[1], pt[2], 0, 0, 0, w, col[0], col[1], col[2], 1, 0)
+          // Capsule from the shock front back along the wake, same total flux as the round head.
+          const cw = HEAD_WAKE * w
+          glow.push(pt[0] + u[0] * cw, pt[1] + u[1] * cw, pt[2] + u[2] * cw, u[0] * (cw + w), u[1] * (cw + w), u[2] * (cw + w), w, col[0], col[1], col[2], 1 / HEAD_STRETCH_FLUX, 0)
         }
         const wa = AUREOLE_SIZE * w
         glow.push(pt[0], pt[1], pt[2], 0, 0, 0, wa, col[0], col[1], col[2], AUREOLE_FRACTION, 0)
@@ -159,11 +166,10 @@ export function createEntry(env: PartEnv): Part {
           const T = TRAIN_FLOOR_K + (node.temp[i]! - TRAIN_FLOOR_K) * Math.exp(-age / VISUAL_TRAIN_COOL_TAU_S)
           blackbodyRadiance(T, eps, col)
           if (col[0] < 1e-3) continue
+          // Capsules along the path at the gas radiance; the chain overlap keeps the column continuous.
           const w = DISC_TO_SPRITE * node.glowR[i]! * (1 + 0.6 * age)
-          // Round sprites: the elongated billboard path draws nothing (see fx-pass.md); overlap covers the spacing.
-          const wr = Math.max(0.6 * spacing, w)
-          const k = (w * w) / (wr * wr)
-          glow.push(node.x[i]!, node.y[i]!, node.z[i]!, 0, 0, 0, wr, col[0] * k, col[1] * k, col[2] * k, 1, 0)
+          const hl = chainHalfLength(spacing, w, EMISSIVE_TAIL)
+          glow.push(node.x[i]!, node.y[i]!, node.z[i]!, u[0] * hl, u[1] * hl, u[2] * hl, w, col[0], col[1], col[2], 1, 0)
         }
       }
       if (active.dustTrail) {
@@ -171,20 +177,36 @@ export function createEntry(env: PartEnv): Part {
           const age = t - node.t[i]!
           if (age < 0) continue
           const r = node.trailR[i]! + VISUAL_DUST_SPREAD_MS * age
-          const tau = trailOpticalDepth(node.loss[i]!, r)
+          // Capsules overlap where the trail is wider than the node spacing; the optical depth is split so the
+          // overlapping sprites add up to tau (premultiplied over-blending multiplies transmittances).
+          const hl = chainHalfLength(spacing, r, SMOKE_TAIL)
+          const share = Math.min(1, spacing / (2 * (hl - r) + SMOKE_END_LENGTH * r))
+          const tau = trailOpticalDepth(node.loss[i]!, r) * share
           const a = Math.min(0.97, 1 - Math.exp(-tau)) * smooth(0, 1.5, age) * Math.exp(-age / VISUAL_DUST_TRAIL_TAU_S)
           if (a < 0.004) continue
           const z = node.z[i]!
           const [wx, wy] = windAt(z)
+          // Wind shear bends the trail: the axis follows the drifted neighbours.
+          const j0 = Math.max(0, i - 1)
+          const j1 = Math.min(n - 1, i + 1)
+          const [w0x, w0y] = windAt(node.z[j0]!)
+          const [w1x, w1y] = windAt(node.z[j1]!)
+          const a0 = Math.max(0, t - node.t[j0]!)
+          const a1 = Math.max(0, t - node.t[j1]!)
+          const dx = node.x[j1]! + w1x * a1 - node.x[j0]! - w0x * a0
+          const dy = node.y[j1]! + w1y * a1 - node.y[j0]! - w0y * a0
+          const dz = node.z[j1]! - node.z[j0]!
+          const dl = Math.hypot(dx, dy, dz)
+          const k = dl > 0 ? hl / dl : 0
           const m = node.mix[i]!
           dust.push(
             node.x[i]! + wx * age,
             node.y[i]! + wy * age,
             z,
-            0,
-            0,
-            0,
-            Math.max(0.75 * spacing, r),
+            dx * k,
+            dy * k,
+            dz * k,
+            r,
             DUST_ALBEDO_HIGH[0] + (DUST_ALBEDO_LOW[0] - DUST_ALBEDO_HIGH[0]) * m,
             DUST_ALBEDO_HIGH[1] + (DUST_ALBEDO_LOW[1] - DUST_ALBEDO_HIGH[1]) * m,
             DUST_ALBEDO_HIGH[2] + (DUST_ALBEDO_LOW[2] - DUST_ALBEDO_HIGH[2]) * m,

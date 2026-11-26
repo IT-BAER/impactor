@@ -39,8 +39,13 @@ export function createEjecta(env: PartEnv): Part | null {
     land[i * 4 + 2] = T
     land[i * 4 + 3] = rng()
   }
-  // Excavated rock and melt: dark brown; wet ejecta from the seafloor greyer.
-  const albedo = env.schedule.water ? new Vector3(0.4, 0.4, 0.41) : new Vector3(0.26, 0.22, 0.18)
+  // Pulverised target rock: fine powders reflect more than the bulk rock (pale limestone and sandstone,
+  // grey granite); wet ejecta from the seafloor greyer.
+  const albedo = env.schedule.water
+    ? new Vector3(0.4, 0.4, 0.41)
+    : env.result.scenario.target.rock === 'sedimentary'
+      ? new Vector3(0.5, 0.45, 0.38)
+      : new Vector3(0.4, 0.38, 0.36)
   const pMat = ballisticMaterial(shared, albedo)
   pMat.uniforms.uFade!.value = e.fallbackFadeS
   pMat.uniforms.uGrowth!.value = 0.012 * Rt
@@ -64,6 +69,7 @@ export function createEjecta(env: PartEnv): Part | null {
       u.uFlare!.value = cs.heightM
       u.uH!.value = cs.heightM
       u.uAlpha!.value = cs.alpha
+      u.uTau!.value = cs.tau
       u.uPhase!.value = (0.05 * Math.max(0, f.tS)) / e.excavationS
       curtain.visible = cs.alpha > 0.003
     },

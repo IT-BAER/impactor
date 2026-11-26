@@ -8,10 +8,13 @@ import {
   OneFactor,
   OneMinusSrcAlphaFactor,
   ShaderMaterial,
+  type Texture,
   Vector3,
   Vector4,
 } from 'three'
 import { MAX_RADIANCE, SUN_IRRADIANCE_TOA } from './blackbody'
+import { EMISSIVE_DISC_FLUX, EMISSIVE_LINE_FLUX } from './sprites'
+import { fxTexture } from './textures'
 
 /** Mean Earth radius; effect shaders drop positions by r^2 / 2R so wide effects follow the curved ground. */
 const EARTH_R = '6371000.0'
@@ -19,6 +22,9 @@ const GLSL_CONSTS = /* glsl */ `
 const float EARTH_R = ${EARTH_R};
 const float MAX_RADIANCE = ${MAX_RADIANCE.toFixed(1)};
 float groundZ(vec2 xy) { return -dot(xy, xy) / (2.0 * EARTH_R); }
+// Elongated sprites are capsules: a core of half length (l - w) with round ends of radius w.
+// q is the sprite coordinate in units of w with the core removed; cap = (l - w) / l.
+vec2 capsuleUv(vec2 uv, float cap) { return vec2(max(0.0, abs(uv.x) - cap) / (1.0 - cap), uv.y); }
 `
 
 export interface SharedUniforms {
@@ -28,15 +34,26 @@ export interface SharedUniforms {
   /** Radians per screen pixel (vertical), for the minimum sprite size. */
   uPxAngle: { value: number }
   uNoise: { value: Data3DTexture }
+  /** Optional 8x8 atlas of smoke puffs (alpha = density) and tileable curtain streaks; *On = 1 once loaded. */
+  uSmokeAtlas: { value: Texture | null }
+  uSmokeAtlasOn: { value: number }
+  uStreakTex: { value: Texture | null }
+  uStreakTexOn: { value: number }
 }
 
 export function createSharedUniforms(noise: Data3DTexture): SharedUniforms {
+  const smoke = fxTexture('fx_smoke_atlas.png', false)
+  const streak = fxTexture('fx_ejecta_streaks.png', true)
   return {
     uSunLocal: { value: new Vector3(0, 0, 1) },
     uSunColor: { value: new Vector3(0.5, 0.5, 0.5) },
     uSkyColor: { value: new Vector3(0.05, 0.06, 0.08) },
     uPxAngle: { value: 1e-3 },
     uNoise: { value: noise },
+    uSmokeAtlas: smoke.tex,
+    uSmokeAtlasOn: smoke.on,
+    uStreakTex: streak.tex,
+    uStreakTexOn: streak.on,
   }
 }
 
@@ -97,12 +114,16 @@ varying vec2 vUv;
 varying float vLocalZ;
 varying float vHalfW;
 varying float vEnergy;
+varying float vCap;
 varying vec3 vAxV;
 varying vec3 vSideV;
 varying vec3 vToCamV;
 varying vec3 vSunV;
 varying vec4 vColor;
 varying float vSeed;
+
+// Flux of the emissive falloff over a capsule of half width w and half length l (see sprites.ts).
+float capsuleFlux(float w, float l) { return w * w * ${EMISSIVE_DISC_FLUX.toFixed(5)} + 2.0 * max(l - w, 0.0) * w * ${EMISSIVE_LINE_FLUX.toFixed(5)}; }
 
 vec4 billboard(vec3 center, vec3 axisL, float halfW) {
   vec4 c = modelViewMatrix * vec4(center, 1.0);
@@ -119,13 +140,14 @@ vec4 billboard(vec3 center, vec3 axisL, float halfW) {
     vec3 ap = a - dot(a, n) * n;
     if (length(ap) > 1e-3 * length(a)) {
       ax = normalize(ap);
-      side = normalize(cross(n, ax));
+      side = normalize(cross(ax, n));
       l = max(length(ap), w);
     } else {
       l = w;
     }
   }
-  vEnergy = (halfW * max(halfL, halfW)) / max(w * l, 1e-30);
+  vEnergy = capsuleFlux(halfW, max(halfL, halfW)) / max(capsuleFlux(w, l), 1e-30);
+  vCap = (l - w) / l;
   vec3 pos = c.xyz + ax * position.x * l + side * position.y * w;
   vec3 upV = normalize((modelViewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz);
   vUv = position.xy;
@@ -150,6 +172,7 @@ varying vec2 vUv;
 varying float vLocalZ;
 varying float vHalfW;
 varying float vEnergy;
+varying float vCap;
 varying vec3 vAxV;
 varying vec3 vSideV;
 varying vec3 vToCamV;
@@ -162,7 +185,8 @@ const EMISSIVE_FRAG = /* glsl */ `
 ${FRAG_HEAD}
 void main() {
   #include <logdepthbuf_fragment>
-  float r2 = dot(vUv, vUv);
+  vec2 q = capsuleUv(vUv, vCap);
+  float r2 = dot(q, q);
   if (r2 >= 1.0) discard;
   float fall = (exp(-r2 * 6.0) + 0.08 * exp(-r2 * 1.5)) * (1.0 - r2);
   float ground = smoothstep(-0.3 * vHalfW, 0.3 * vHalfW, vLocalZ);
@@ -174,17 +198,29 @@ void main() {
 
 const SMOKE_FRAG = /* glsl */ `
 ${FRAG_HEAD}
+uniform sampler2D uSmokeAtlas;
+uniform float uSmokeAtlasOn;
 void main() {
   #include <logdepthbuf_fragment>
-  float r2 = dot(vUv, vUv);
+  vec2 q = capsuleUv(vUv, vCap);
+  float r2 = dot(q, q);
   if (r2 >= 1.0) discard;
-  vec3 np = vec3(vUv * 0.42, 0.0) + vec3(vSeed, vSeed * 1.31, vSeed * 0.77);
-  float n = texture(uNoise, np).r * 0.65 + texture(uNoise, np * 2.07 + 0.37).r * 0.35;
   float d = 1.0 - r2;
-  float dens = smoothstep(0.0, 0.7, d * (0.35 + 1.2 * n) - 0.12);
+  float dens;
+  if (uSmokeAtlasOn > 0.5 && vCap < 0.05) {
+    // One puff tile per round sprite, picked and mirrored by the seed.
+    float tile = floor(fract(vSeed * 7.31 + 0.13) * 64.0);
+    vec2 st = vUv * vec2(fract(vSeed * 3.7) < 0.5 ? -0.5 : 0.5, 0.5) + 0.5;
+    dens = texture(uSmokeAtlas, (vec2(mod(tile, 8.0), floor(tile / 8.0)) + st) / 8.0).a;
+  } else {
+    // Elongated sprites (and the fallback) use 3D noise in units of the half width, so it is not stretched.
+    vec3 np = vec3(vec2(vUv.x / (1.0 - vCap), vUv.y) * 0.42, 0.0) + vec3(vSeed, vSeed * 1.31, vSeed * 0.77);
+    float n = texture(uNoise, np).r * 0.65 + texture(uNoise, np * 2.07 + 0.37).r * 0.35;
+    dens = smoothstep(0.0, 0.7, d * (0.35 + 1.2 * n) - 0.12);
+  }
   float a = clamp(vColor.a * dens, 0.0, 1.0) * smoothstep(0.0, 0.35 * vHalfW, vLocalZ);
   if (a < 0.002) discard;
-  vec3 nrm = normalize(vAxV * vUv.x + vSideV * vUv.y + vToCamV * sqrt(d));
+  vec3 nrm = normalize(vAxV * sign(vUv.x) * q.x + vSideV * q.y + vToCamV * sqrt(d));
   float lam = clamp(dot(nrm, vSunV) * 0.8 + 0.2, 0.0, 1.0);
   float fwd = pow(max(0.0, dot(-vToCamV, vSunV)), 8.0) * 0.6 * (1.0 - a);
   vec3 col = vColor.rgb * (uSkyColor * (0.7 + 0.3 * nrm.z) + uSunColor * (lam + fwd));
@@ -283,6 +319,8 @@ function spriteMaterial(vertexShader: string, kind: SpriteKind, shared: SharedUn
       uSunColor: shared.uSunColor,
       uSkyColor: shared.uSkyColor,
       uNoise: shared.uNoise,
+      uSmokeAtlas: shared.uSmokeAtlas,
+      uSmokeAtlasOn: shared.uSmokeAtlasOn,
       uMinPx: { value: minPx },
       ...extra,
     },
@@ -368,26 +406,48 @@ const SHEET_FRAG = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
 uniform sampler3D uNoise;
+uniform sampler2D uStreakTex;
+uniform float uStreakTexOn;
 uniform vec3 uSunColor;
 uniform vec3 uSkyColor;
 uniform vec3 uAlbedo;
 uniform float uAlpha;
+uniform float uTau;
 uniform float uJag;
 uniform float uStreak;
 uniform float uPhase;
 ${SURFACE_VARYINGS}
 void main() {
   #include <logdepthbuf_fragment>
-  float streak = texture(uNoise, vec3(vUV.x * uStreak, vUV.y * 0.5 + uPhase, 0.5)).r;
+  // The streak image tiles in x only, so it repeats a whole number of times around the ring; v = 0 is its dense base.
+  float streak = uStreakTexOn > 0.5
+    ? texture(uStreakTex, vec2(vUV.x * max(1.0, floor(0.5 * uStreak)), vUV.y)).a
+    : texture(uNoise, vec3(vUV.x * uStreak, vUV.y * 0.5 + uPhase, 0.5)).r;
   float fine = texture(uNoise, vec3(vUV.x * uStreak * 3.0, vUV.y * 2.0 + uPhase, 0.21)).r;
   float top = smoothstep(0.0, 0.25, (1.0 - vUV.y) - uJag * (fine - 0.3));
-  float a = uAlpha * top * (0.3 + 0.9 * streak) * smoothstep(0.0, 0.04, vUV.y);
+  float dens = top * (0.3 + 0.9 * streak) * smoothstep(0.0, 0.04, vUV.y);
   vec3 n = normalize(vNormalV);
-  float facing = abs(dot(n, normalize(vViewV)));
-  a = 1.0 - pow(1.0 - clamp(a, 0.0, 0.97), 1.0 / max(facing, 0.2));
+  vec3 v = normalize(vViewV);
+  float facing = abs(dot(n, v));
+  float a;
+  float lam;
+  vec3 tint = vec3(1.0);
+  if (uTau > 0.0) {
+    // Optically thick dust sheet. Fine dust kicked up where the curtain lands thickens and pales the base.
+    // Above tau 20 the sheet is opaque anyway; the cap only keeps the ragged top edge soft.
+    float base = 1.0 - smoothstep(0.0, 0.18, vUV.y);
+    dens += 0.8 * base * top;
+    a = uAlpha * (1.0 - exp(-min(uTau, 20.0) * dens / max(facing, 0.05)));
+    tint = mix(vec3(1.0), vec3(1.3, 1.26, 1.2), base);
+    // Lit like a surface on the side facing the camera; thin parts let forward-scattered light through.
+    float ndl = dot(n * sign(dot(n, v)), vSunV);
+    lam = 0.15 + 0.85 * max(ndl, 0.0) + 0.5 * (1.0 - a) * max(-ndl, 0.0);
+  } else {
+    a = 1.0 - pow(1.0 - clamp(uAlpha * dens, 0.0, 0.97), 1.0 / max(facing, 0.2));
+    lam = abs(dot(n, vSunV)) * 0.65 + 0.35;
+  }
   if (a < 0.002) discard;
-  float lam = abs(dot(n, vSunV)) * 0.65 + 0.35;
-  vec3 col = uAlbedo * (0.75 + 0.5 * fine) * (uSkyColor + uSunColor * lam);
+  vec3 col = uAlbedo * tint * (0.75 + 0.5 * fine) * (uSkyColor + uSunColor * lam);
   gl_FragColor = vec4(col * a, a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -404,10 +464,13 @@ export function sheetMaterial(shared: SharedUniforms, albedo: Vector3, jag: numb
       uSunColor: shared.uSunColor,
       uSkyColor: shared.uSkyColor,
       uNoise: shared.uNoise,
+      uStreakTex: shared.uStreakTex,
+      uStreakTexOn: shared.uStreakTexOn,
       uR0: { value: 0 },
       uFlare: { value: 0 },
       uH: { value: 0 },
       uAlpha: { value: 0 },
+      uTau: { value: 0 },
       uAlbedo: { value: albedo },
       uJag: { value: jag },
       uStreak: { value: streak },
@@ -608,7 +671,9 @@ float shapeBall(vec3 p) {
   float e = 1.0 - length(q);
   if (uTorus <= 0.0) return e;
   float t = 1.0 - length(vec2(length(q.xy) - 0.55, q.z * 1.15)) / 0.5;
-  return mix(e, max(t, e - 0.85), uTorus);
+  // Rounded dome on top, vortex roll with the hollow underneath (inflow of the afterwinds) below.
+  float cap = mix(max(t, e - 0.85), e, smoothstep(-0.15, 0.35, q.z));
+  return mix(e, cap, uTorus);
 }
 
 float shapeStem(vec3 p) {
@@ -634,6 +699,8 @@ float density(vec3 p, out float core) {
   core = clamp(b * 1.6, 0.0, 1.0) * (sigma > 0.0 ? sb / sigma : 0.0);
   return sigma;
 }
+
+float hg(float g, float mu) { return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * mu, 1.5); }
 
 float shapeDensity(vec3 p) {
   if (p.z < groundZ(p.xy)) return 0.0;
@@ -664,7 +731,9 @@ void main() {
   float t = t0 + dt * jitter;
   float mu = dot(rd, uSunLocal);
   float g = 0.35;
-  float phase = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * mu, 1.5);
+  float ph0 = hg(g, mu);
+  float ph1 = hg(0.5 * g, mu);
+  float ph2 = hg(0.25 * g, mu);
   float lightStep = 0.35 * uBall.z;
   vec3 col = vec3(0.0);
   float T = 1.0;
@@ -674,14 +743,15 @@ void main() {
     float sig = density(p, core);
     if (sig > 0.0) {
       float a = 1.0 - exp(-sig * dt);
-      float lt = 1.0;
-      #if LIGHT_STEPS > 0
       float od = 0.0;
+      #if LIGHT_STEPS > 0
       for (int j = 1; j <= LIGHT_STEPS; j++) od += shapeDensity(p + uSunLocal * (lightStep * float(j)));
-      lt = exp(-od * lightStep);
+      od *= lightStep;
       #endif
+      // Multiple scattering as octaves of weaker extinction, weight and anisotropy (Wrenninge et al. 2013).
+      float lt = exp(-od) * ph0 + 0.5 * exp(-0.5 * od) * ph1 + 0.25 * exp(-0.25 * od) * ph2;
       vec3 emit = mix(uHotEdge, uHotCore, core * core) * uHotness * step(1e-3, core);
-      vec3 scat = uAlbedo * (uSkyColor + uSunColor * lt * phase) * (1.0 - 0.8 * uHotness);
+      vec3 scat = uAlbedo * (uSkyColor + uSunColor * lt) * (1.0 - 0.8 * uHotness);
       col += T * a * (emit + scat);
       T *= 1.0 - a;
       if (T < 0.01) break;

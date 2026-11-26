@@ -4,7 +4,8 @@ import type { EffectContext, ImpactResult, QualityPreset } from '../contracts'
 import { effectsFixtures, fixtureFrontRadiusM } from './fixtures'
 import { createImpactVisual } from './index'
 import { blackbodyLuminanceRel } from './blackbody'
-import { activeEffects, buildSchedule, flashCurve, type SubEffect, trailOpticalDepth, visualFireball } from './schedule'
+import { billboardBasis, capsuleFlux, chainHalfLength, EMISSIVE_DISC_FLUX, EMISSIVE_LINE_FLUX, EMISSIVE_TAIL, emissiveFalloff } from './sprites'
+import { activeEffects, buildSchedule, curtainState, flashCurve, plumeState, type SubEffect, trailOpticalDepth, visualFireball } from './schedule'
 
 function fixture(id: string): ImpactResult {
   const f = effectsFixtures().find((x) => x.id === id)
@@ -171,6 +172,35 @@ describe('physical visual quantities', () => {
     expect(trailOpticalDepth(1e6, 800)).toBeLessThan(0.05)
     expect(trailOpticalDepth(1e10, 2000)).toBeLessThan(trailOpticalDepth(1e10, 500))
   })
+
+  it('a buoyant cloud rises fast first and settles (Glasstone-Dolan 1 Mt table shape); a blown-out plume rises ballistically', () => {
+    const r = structuredClone(fixture('airburst20m'))
+    r.fireball = null
+    r.entry.releasedEnergyJ.value = 11_700 * 4.184e12
+    const p = buildSchedule(r, fixtureFrontRadiusM(r)).plume!
+    expect(p.ballistic).toBe(false)
+    const frac = (pp: typeof p, x: number): number => (plumeState(pp, pp.liftS + x * pp.riseS).centerZ - pp.burstAltM) / (pp.stabHeightM - pp.burstAltM)
+    expect(frac(p, 0.25)).toBeGreaterThan(0.45)
+    expect(frac(p, 0.25)).toBeLessThan(0.65)
+    expect(frac(p, 0.55)).toBeGreaterThan(0.75)
+    expect(frac(p, 1)).toBeCloseTo(1, 6)
+    const c = fixture('chicxulub10km')
+    const pc = buildSchedule(c, fixtureFrontRadiusM(c)).plume!
+    expect(pc.ballistic).toBe(true)
+    expect(frac(pc, 0.5)).toBeCloseTo(0.75, 6)
+  })
+
+  it('the ejecta curtain is optically thick near the crater and fades out before the last ejecta land', () => {
+    const r = fixture('stony1kmLand')
+    const front = fixtureFrontRadiusM(r)
+    const e = buildSchedule(r, front).ejecta!
+    const at = (k: number) => curtainState(e, e.table!.timeAtRadius(k * e.maxRangeM)!, front)
+    const near = curtainState(e, e.table!.timeAtRadius(3 * e.transientRadiusM)!, front)
+    expect(near.tau).toBeGreaterThan(10)
+    expect(at(0.9).tau).toBeLessThan(near.tau)
+    expect(at(0.97).alpha).toBeLessThan(0.5 * at(0.6).alpha)
+    expect(at(0.6).alpha).toBeGreaterThan(0.5)
+  })
 })
 
 describe('flash', () => {
@@ -241,5 +271,73 @@ describe('determinism', () => {
     v.update(5, 0)
     expect(visibleNames()).toEqual(expect.arrayContaining(['ejecta', 'plume', 'shock']))
     v.dispose()
+  })
+})
+
+describe('billboard basis', () => {
+  // Quad corners (-1,-1), (1,-1), (1,1) in (ax, side): the triangle normal must point at the camera (view origin).
+  const facesCamera = (c: [number, number, number], a: [number, number, number]): number => {
+    const { ax, side } = billboardBasis(c, a, 10, 0)
+    const nx = ax[1] * side[2] - ax[2] * side[1]
+    const ny = ax[2] * side[0] - ax[0] * side[2]
+    const nz = ax[0] * side[1] - ax[1] * side[0]
+    return -(nx * c[0] + ny * c[1] + nz * c[2])
+  }
+
+  it('round and elongated quads both wind towards the camera', () => {
+    expect(facesCamera([0, 0, -1000], [0, 0, 0])).toBeGreaterThan(0)
+    expect(facesCamera([0, 0, -1000], [100, 0, 0])).toBeGreaterThan(0)
+    expect(facesCamera([300, -200, -1000], [30, 80, -50])).toBeGreaterThan(0)
+    expect(facesCamera([-500, 400, -2000], [-60, 10, 200])).toBeGreaterThan(0)
+  })
+
+  it('elongated half length is the axis projected across the view ray', () => {
+    const b = billboardBasis([0, 0, -1000], [60, 0, 80], 5, 0)
+    expect(b.l).toBeCloseTo(60, 6)
+    expect(b.w).toBe(5)
+    // Axis along the view ray collapses to a round sprite.
+    expect(billboardBasis([0, 0, -1000], [0, 0, 80], 5, 0).l).toBe(5)
+  })
+
+  it('emissive flux constants match the falloff integrals', () => {
+    let disc = 0
+    let line = 0
+    const N = 20000
+    for (let i = 0; i < N; i++) {
+      const r = (i + 0.5) / N
+      disc += (2 * Math.PI * emissiveFalloff(r * r) * r) / N
+      const v = -1 + (2 * (i + 0.5)) / N
+      line += (emissiveFalloff(v * v) * 2) / N
+    }
+    expect(EMISSIVE_DISC_FLUX).toBeCloseTo(disc, 4)
+    expect(EMISSIVE_LINE_FLUX).toBeCloseTo(line, 4)
+    expect(capsuleFlux(2, 2)).toBeCloseTo(4 * disc, 4)
+    expect(capsuleFlux(2, 5)).toBeCloseTo(4 * disc + 2 * 3 * 2 * line, 4)
+  })
+
+  it('a chain of emissive capsules is continuous along its axis', () => {
+    for (const [spacing, w] of [
+      [100, 10],
+      [100, 40],
+      [100, 140],
+    ] as const) {
+      const core = chainHalfLength(spacing, w, EMISSIVE_TAIL) - w
+      const along = (x: number): number => {
+        let sum = 0
+        for (let k = -3; k <= 3; k++) {
+          const ux = Math.max(0, Math.abs(x - k * spacing) - core) / w
+          sum += emissiveFalloff(ux * ux)
+        }
+        return sum
+      }
+      let lo = Infinity
+      let hi = 0
+      for (let i = 0; i <= 100; i++) {
+        const v = along((i / 100) * spacing)
+        lo = Math.min(lo, v)
+        hi = Math.max(hi, v)
+      }
+      expect(hi / lo).toBeLessThan(1.25)
+    }
   })
 })
