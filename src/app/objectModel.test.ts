@@ -1,9 +1,9 @@
 import { existsSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { BoxGeometry, Box3, Mesh, MeshBasicMaterial, Sphere, Vector3 } from 'three'
+import { BoxGeometry, Box3, BufferAttribute, Int8BufferAttribute, Mesh, MeshBasicMaterial, Sphere, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
 import objects from './data/objects.json'
-import { fbm, hashSeed, modelEntries, modelEntry, normalisation, normaliseModel, proceduralObjectModel } from './objectModel'
+import { ensureNormals, fbm, hashSeed, modelEntries, modelEntry, normalisation, normaliseModel, proceduralObjectModel } from './objectModel'
 
 const objectIds = new Set((objects as { objects: { id: string }[] }).objects.map((o) => o.id))
 const modelsDir = resolve(import.meta.dirname, '../../public/models')
@@ -55,6 +55,31 @@ describe('normalisation', () => {
     const sphere = new Box3().setFromObject(wrapper).getBoundingSphere(new Sphere())
     expect(sphere.radius).toBeCloseTo(1, 6)
     expect(sphere.center.length()).toBeLessThan(1e-6)
+  })
+})
+
+describe('ensureNormals', () => {
+  const bare = () => {
+    const g = new BoxGeometry(1, 1, 1).toNonIndexed()
+    g.deleteAttribute('normal')
+    return new Mesh(g, new MeshBasicMaterial())
+  }
+
+  it('adds float normals to a mesh without any', () => {
+    const mesh = bare()
+    ensureNormals(mesh)
+    const n = mesh.geometry.getAttribute('normal')
+    expect(n).toBeInstanceOf(BufferAttribute)
+    expect(n?.array).toBeInstanceOf(Float32Array)
+  })
+
+  it('keeps existing normals unless forced, then replaces them with float ones', () => {
+    const mesh = bare()
+    mesh.geometry.setAttribute('normal', new Int8BufferAttribute(new Int8Array(mesh.geometry.getAttribute('position').count * 3), 3, true))
+    ensureNormals(mesh)
+    expect(mesh.geometry.getAttribute('normal').array).toBeInstanceOf(Int8Array)
+    ensureNormals(mesh, true)
+    expect(mesh.geometry.getAttribute('normal').array).toBeInstanceOf(Float32Array)
   })
 })
 

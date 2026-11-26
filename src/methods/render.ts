@@ -3,6 +3,7 @@ import { globeAttributions } from '../globe/sources'
 import { sources } from '../physics'
 import { globalBands, globalNotes, intro, licences, limits, paperVsLive, privacy, src, stages, validation } from './content'
 import type { Stage } from './content'
+import { modelEntries } from '../app/objectModel'
 import { runExamples } from './examples'
 import type { ComparedExample } from './examples'
 import { groupSources } from './sourcesView'
@@ -107,10 +108,19 @@ function sourcesHtml(): string {
     .join('')
 }
 
+export function modelCreditsHtml(): string {
+  const items = modelEntries.map((m) => {
+    const note = m.modified ? `; modified: ${esc(m.modified)}` : ''
+    return `<li id="model-${esc(m.objectId)}"><a href="${esc(m.sourceUrl)}" rel="noopener noreferrer">${esc(m.credit)}</a> (${esc(m.licence)}${note})</li>`
+  })
+  return `<p>All models are also optimised for the web (welded, textures resized, compressed). Models from CC BY-SA sources are shared under the same licence.</p><ul class="credits">${items.join('')}</ul>`
+}
+
 function creditsHtml(): string {
   const list = (items: readonly string[]) => `<ul class="credits">${items.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`
   return `<h3>Imagery and terrain</h3>${list(globeAttributions)}
   <h3>Data</h3>${list(dataAttributions)}
+  <h3>3D models</h3>${modelCreditsHtml()}
   <h3>Software</h3>
   <ul class="credits">${licences.map((l) => `<li>${esc(l.name)} (${esc(l.licence)})</li>`).join('')}</ul>`
 }

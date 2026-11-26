@@ -12,6 +12,10 @@ export interface ModelEntry {
   credit: string
   sourceUrl: string
   licence: string
+  /** What was changed from the source, shown with the credit (CC licences require it). */
+  modified?: string
+  /** Recompute smooth float normals at load (the stored ones are quantised and band under specular light). */
+  smoothNormals?: boolean
   triangles: number
   bytes: number
 }
@@ -41,6 +45,17 @@ export function normaliseModel(object: Object3D): Object3D {
   return wrapper
 }
 
+/** Gives every mesh float vertex normals: computed when missing, or when `force` replaces quantised ones. */
+export function ensureNormals(object: Object3D, force = false): void {
+  object.traverse((o) => {
+    const geometry = (o as Mesh).geometry as BufferGeometry | undefined
+    if (!(o as Mesh).isMesh || !geometry) return
+    if (geometry.getAttribute('normal') && !force) return
+    geometry.deleteAttribute('normal')
+    geometry.computeVertexNormals()
+  })
+}
+
 const cache = new Map<string, Promise<Object3D | null>>()
 let loader: GLTFLoader | undefined
 
@@ -53,7 +68,10 @@ export async function loadObjectModel(objectId: string): Promise<Object3D | null
     loader ??= new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
     pending = loader
       .loadAsync(`${import.meta.env.BASE_URL}models/${entry.file}`)
-      .then((gltf) => normaliseModel(gltf.scene))
+      .then((gltf) => {
+        ensureNormals(gltf.scene, entry.smoothNormals)
+        return normaliseModel(gltf.scene)
+      })
       .catch(() => null)
     cache.set(objectId, pending)
   }
