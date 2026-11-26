@@ -325,8 +325,13 @@ void main() {
       if (uOceanMode == 1) {
         vec2 texel = 1.0 / vec2(textureSize(uOceanEta, 0));
         float eta = oceanSample(uOceanEta, 0, ouv);
-        float ex = oceanSample(uOceanEta, 0, ouv + vec2(texel.x, 0.0)) - oceanSample(uOceanEta, 0, ouv - vec2(texel.x, 0.0));
-        float ey = oceanSample(uOceanEta, 0, ouv - vec2(0.0, texel.y)) - oceanSample(uOceanEta, 0, ouv + vec2(0.0, texel.y));
+        float eE = oceanSample(uOceanEta, 0, ouv + vec2(texel.x, 0.0));
+        float eW = oceanSample(uOceanEta, 0, ouv - vec2(texel.x, 0.0));
+        float eN = oceanSample(uOceanEta, 0, ouv - vec2(0.0, texel.y));
+        float eS = oceanSample(uOceanEta, 0, ouv + vec2(0.0, texel.y));
+        float ex = eE - eW;
+        float ey = eN - eS;
+        float amp = max(max(abs(eta), max(abs(eE), abs(eW))), max(abs(eN), abs(eS)));
         float dxM = 2.0 * texel.x * radians(uOceanBounds.z - uOceanBounds.x) * 6.371e6 * max(cos(lat), 0.05);
         float dyM = 2.0 * texel.y * radians(uOceanBounds.w - uOceanBounds.y) * 6.371e6;
         vec2 slope = vec2(ex / dxM, ey / dyM);
@@ -336,7 +341,8 @@ void main() {
         oceanTilt = -(east * slope.x + north * slope.y) * 3000.0;
         float tl = length(oceanTilt);
         if (tl > 0.6) oceanTilt *= 0.6 / tl;
-        oceanTilt *= hWater;
+        // Centimetre solver noise would read as ripples after the exaggeration; only real wave crests tilt.
+        oceanTilt *= hWater * smoothstep(0.03, 0.25, amp);
         float tint = smoothstep(0.05, 1.5, abs(eta)) * hWater * 0.5;
         albedo = mix(albedo, eta > 0.0 ? vec3(0.06, 0.10, 0.16) : vec3(0.004, 0.008, 0.016), tint);
         float foam = smoothstep(3e-4, 2e-3, length(slope)) * smoothstep(0.2, 1.0, eta) * hWater;
