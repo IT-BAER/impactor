@@ -39,6 +39,46 @@ export function createSharedTileUniforms(atmosphere = AtmosphereParameters.DEFAU
     scattering_texture: new Uniform<Data3DTexture | null>(null),
     single_mie_scattering_texture: new Uniform<Data3DTexture | null>(null),
     higher_order_scattering_texture: new Uniform<Data3DTexture | null>(null),
+    // Ocean overlay (solver packing: eta in r, max eta in g): mode 0 off, 1 eta, 2 max; bounds in degrees.
+    uOceanMode: new Uniform(0),
+    uOceanEta: new Uniform<Texture | null>(null),
+    uOceanMax: new Uniform<Texture | null>(null),
+    uOceanBounds: new Uniform(new Vector4()),
+  }
+}
+
+/** Bruneton atmosphere uniforms and functions for fragment shaders that use the shared uniforms. */
+export const brunetonHeader = /* glsl */ `
+precision highp sampler3D;
+#include "bruneton/definitions"
+uniform AtmosphereParameters ATMOSPHERE;
+uniform vec3 SUN_SPECTRAL_RADIANCE_TO_LUMINANCE;
+uniform vec3 SKY_SPECTRAL_RADIANCE_TO_LUMINANCE;
+uniform sampler2D transmittance_texture;
+uniform sampler3D scattering_texture;
+uniform sampler2D irradiance_texture;
+uniform sampler3D single_mie_scattering_texture;
+uniform sampler3D higher_order_scattering_texture;
+#include "bruneton/common"
+#include "bruneton/runtime"
+`
+
+export function resolveBruneton(source: string): string {
+  return resolveIncludes(source, { bruneton: { common, definitions, runtime } })
+}
+
+export function brunetonDefines(): Record<string, string> {
+  return {
+    TRANSMITTANCE_TEXTURE_WIDTH: TRANSMITTANCE_TEXTURE_WIDTH.toFixed(0),
+    TRANSMITTANCE_TEXTURE_HEIGHT: TRANSMITTANCE_TEXTURE_HEIGHT.toFixed(0),
+    SCATTERING_TEXTURE_R_SIZE: SCATTERING_TEXTURE_R_SIZE.toFixed(0),
+    SCATTERING_TEXTURE_MU_SIZE: SCATTERING_TEXTURE_MU_SIZE.toFixed(0),
+    SCATTERING_TEXTURE_MU_S_SIZE: SCATTERING_TEXTURE_MU_S_SIZE.toFixed(0),
+    SCATTERING_TEXTURE_NU_SIZE: SCATTERING_TEXTURE_NU_SIZE.toFixed(0),
+    IRRADIANCE_TEXTURE_WIDTH: IRRADIANCE_TEXTURE_WIDTH.toFixed(0),
+    IRRADIANCE_TEXTURE_HEIGHT: IRRADIANCE_TEXTURE_HEIGHT.toFixed(0),
+    METER_TO_LENGTH_UNIT: METER_TO_LENGTH_UNIT.toFixed(7),
+    COMBINED_SCATTERING_TEXTURES: '1',
   }
 }
 export type SharedTileUniforms = ReturnType<typeof createSharedTileUniforms>
@@ -130,23 +170,52 @@ void main() {
 }
 `
 
-const fragmentShader = resolveIncludes(
+const oceanGlsl = /* glsl */ `
+uniform int uOceanMode;
+uniform sampler2D uOceanEta;
+uniform sampler2D uOceanMax;
+uniform vec4 uOceanBounds;
+
+// Bilinear over texel centres with texelFetch; solver float textures use NearestFilter.
+float oceanSample(sampler2D tex, int channel, vec2 uv) {
+  ivec2 size = textureSize(tex, 0);
+  vec2 p = uv * vec2(size) - 0.5;
+  ivec2 i0 = ivec2(floor(p));
+  vec2 f = p - vec2(i0);
+  ivec2 hi = size - 1;
+  ivec2 a = clamp(i0, ivec2(0), hi);
+  ivec2 b = clamp(i0 + 1, ivec2(0), hi);
+  vec4 t00 = texelFetch(tex, a, 0);
+  vec4 t10 = texelFetch(tex, ivec2(b.x, a.y), 0);
+  vec4 t01 = texelFetch(tex, ivec2(a.x, b.y), 0);
+  vec4 t11 = texelFetch(tex, b, 0);
+  float v00 = channel == 1 ? t00.g : t00.r;
+  float v10 = channel == 1 ? t10.g : t10.r;
+  float v01 = channel == 1 ? t01.g : t01.r;
+  float v11 = channel == 1 ? t11.g : t11.r;
+  return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
+}
+
+// Overlay uv (row 0 = north) or a negative value outside the bounds.
+vec2 oceanUv(float latDeg, float lonDeg) {
+  float span = uOceanBounds.z - uOceanBounds.x;
+  float u = mod(lonDeg - uOceanBounds.x, 360.0) / span;
+  float v = (uOceanBounds.w - latDeg) / (uOceanBounds.w - uOceanBounds.y);
+  return (u > 1.0 || v < 0.0 || v > 1.0) ? vec2(-1.0) : vec2(u, v);
+}
+
+vec3 oceanMaxRamp(float t) {
+  vec3 c = mix(vec3(0.10, 0.17, 0.30), vec3(0.38, 0.52, 0.70), smoothstep(0.0, 0.6, t));
+  return mix(c, vec3(0.95, 0.97, 1.0), smoothstep(0.6, 1.0, t));
+}
+`
+
+const fragmentShader = resolveBruneton(
   /* glsl */ `
-precision highp sampler3D;
 #include <common>
 #include <logdepthbuf_pars_fragment>
-
-#include "bruneton/definitions"
-uniform AtmosphereParameters ATMOSPHERE;
-uniform vec3 SUN_SPECTRAL_RADIANCE_TO_LUMINANCE;
-uniform vec3 SKY_SPECTRAL_RADIANCE_TO_LUMINANCE;
-uniform sampler2D transmittance_texture;
-uniform sampler3D scattering_texture;
-uniform sampler2D irradiance_texture;
-uniform sampler3D single_mie_scattering_texture;
-uniform sampler3D higher_order_scattering_texture;
-#include "bruneton/common"
-#include "bruneton/runtime"
+${brunetonHeader}
+${oceanGlsl}
 
 uniform vec3 sunDirection;
 uniform vec3 altitudeCorrection;
@@ -246,7 +315,47 @@ void main() {
   float bluish = smoothstep(-0.03, 0.06, srgb.b - max(srgb.r, srgb.g * 0.85));
   float water = hWater * clamp(dark * (0.45 + bluish), 0.0, 1.0);
 
-  vec3 N = normalize(mix(normalize(vNormalW), up, water));
+  // Tsunami overlay, only where the terrain is at or below sea level.
+  vec3 oceanTilt = vec3(0.0);
+  vec3 oceanNight = vec3(0.0);
+  if (uOceanMode > 0 && hWater > 0.0) {
+    float lon = uBounds.x + vUv.x * (uBounds.z - uBounds.x);
+    vec2 ouv = oceanUv(degrees(lat), degrees(lon));
+    if (ouv.x >= 0.0) {
+      if (uOceanMode == 1) {
+        vec2 texel = 1.0 / vec2(textureSize(uOceanEta, 0));
+        float eta = oceanSample(uOceanEta, 0, ouv);
+        float ex = oceanSample(uOceanEta, 0, ouv + vec2(texel.x, 0.0)) - oceanSample(uOceanEta, 0, ouv - vec2(texel.x, 0.0));
+        float ey = oceanSample(uOceanEta, 0, ouv - vec2(0.0, texel.y)) - oceanSample(uOceanEta, 0, ouv + vec2(0.0, texel.y));
+        float dxM = 2.0 * texel.x * radians(uOceanBounds.z - uOceanBounds.x) * 6.371e6 * max(cos(lat), 0.05);
+        float dyM = 2.0 * texel.y * radians(uOceanBounds.w - uOceanBounds.y) * 6.371e6;
+        vec2 slope = vec2(ex / dxM, ey / dyM);
+        vec3 east = normalize(vec3(-up.y, up.x, 0.0) + vec3(1e-9, 0.0, 0.0));
+        vec3 north = cross(up, east);
+        // Real tsunami slopes are ~1e-5; exaggerated so the wave reads in the glint and shading.
+        oceanTilt = -(east * slope.x + north * slope.y) * 3000.0;
+        float tl = length(oceanTilt);
+        if (tl > 0.6) oceanTilt *= 0.6 / tl;
+        oceanTilt *= hWater;
+        float tint = smoothstep(0.05, 1.5, abs(eta)) * hWater * 0.5;
+        albedo = mix(albedo, eta > 0.0 ? vec3(0.06, 0.10, 0.16) : vec3(0.004, 0.008, 0.016), tint);
+        float foam = smoothstep(3e-4, 2e-3, length(slope)) * smoothstep(0.2, 1.0, eta) * hWater;
+        albedo = mix(albedo, vec3(0.7), foam * 0.8);
+        water *= 1.0 - foam;
+      } else {
+        float m = oceanSample(uOceanMax, 1, ouv);
+        // Log ramp from 0.01 m to 30 m.
+        float t = clamp((log(max(m, 1e-4)) / log(10.0) + 2.0) / 3.4771, 0.0, 1.0);
+        float a = 0.6 * smoothstep(0.008, 0.012, m) * hWater;
+        vec3 ramp = srgbToLinear(oceanMaxRamp(t));
+        albedo = mix(albedo, ramp, a);
+        water *= 1.0 - a;
+        oceanNight = ramp * a;
+      }
+    }
+  }
+
+  vec3 N = normalize(mix(normalize(vNormalW), up, water) + oceanTilt);
   vec3 V = normalize(transpose(mat3(viewMatrix)) * (-vViewPos));
   vec3 posKm = posW * METER_TO_LENGTH_UNIT + altitudeCorrection * METER_TO_LENGTH_UNIT;
   vec3 skyIrradiance;
@@ -283,13 +392,12 @@ void main() {
     vec3 nl = texture(uNight, vUv * uNightST.xy + uNightST.zw).rgb;
     float lightMask = clamp((nl.r - nl.b * 0.85) * 3.5, 0.0, 1.0) * smoothstep(0.08, 0.45, nl.r);
     vec3 lights = srgbToLinear(nl) * lightMask * uHasNight * mercatorFade;
-    radiance += night * (lights * uNightIntensity * (1.0 - water) + albedo * uNightAmbient);
+    radiance += night * (lights * uNightIntensity * (1.0 - water) + albedo * uNightAmbient + oceanNight * 0.01);
   }
 
   gl_FragColor = vec4(radiance, 1.0);
 }
 `,
-  { bruneton: { common, definitions, runtime } },
 )
 
 export function createTileMaterial(shared: SharedTileUniforms): ShaderMaterial & { uniforms: TileUniforms } {
@@ -299,16 +407,7 @@ export function createTileMaterial(shared: SharedTileUniforms): ShaderMaterial &
     fragmentShader,
     uniforms: { ...shared, ...perTileUniforms() },
     defines: {
-      TRANSMITTANCE_TEXTURE_WIDTH: TRANSMITTANCE_TEXTURE_WIDTH.toFixed(0),
-      TRANSMITTANCE_TEXTURE_HEIGHT: TRANSMITTANCE_TEXTURE_HEIGHT.toFixed(0),
-      SCATTERING_TEXTURE_R_SIZE: SCATTERING_TEXTURE_R_SIZE.toFixed(0),
-      SCATTERING_TEXTURE_MU_SIZE: SCATTERING_TEXTURE_MU_SIZE.toFixed(0),
-      SCATTERING_TEXTURE_MU_S_SIZE: SCATTERING_TEXTURE_MU_S_SIZE.toFixed(0),
-      SCATTERING_TEXTURE_NU_SIZE: SCATTERING_TEXTURE_NU_SIZE.toFixed(0),
-      IRRADIANCE_TEXTURE_WIDTH: IRRADIANCE_TEXTURE_WIDTH.toFixed(0),
-      IRRADIANCE_TEXTURE_HEIGHT: IRRADIANCE_TEXTURE_HEIGHT.toFixed(0),
-      METER_TO_LENGTH_UNIT: METER_TO_LENGTH_UNIT.toFixed(7),
-      COMBINED_SCATTERING_TEXTURES: '1',
+      ...brunetonDefines(),
       MAX_SCARS: String(MAX_SCARS),
       RIM_LIMIT: RIM_FALLOFF_LIMIT.toFixed(1),
     },

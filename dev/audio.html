@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Impactor audio harness</title>
+    <style>
+      html, body { margin: 0; background: #05070a; color: #9fb0c8; font: 13px/1.5 system-ui, sans-serif; font-weight: 300; }
+      main { max-width: 640px; margin: 0 auto; padding: 24px; display: grid; gap: 14px; }
+      h1 { font-size: 15px; font-weight: 300; letter-spacing: 0.08em; text-transform: uppercase; margin: 0; color: #c4d0e2; }
+      .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+      label { display: grid; gap: 2px; }
+      button { background: #0b1018; color: #9fb0c8; border: 1px solid #25344a; border-radius: 3px; padding: 6px 12px; cursor: pointer; font: inherit; }
+      button:hover { border-color: #5a7ba8; }
+      button.on { border-color: #6f93c4; color: #d6e2f5; background: #101a2a; }
+      input[type=range] { width: 100%; accent-color: #5a7ba8; }
+      #readout { font-variant-numeric: tabular-nums; color: #7d8fa8; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Audio harness</h1>
+      <div class="row"><button id="start">Start audio</button><button id="play" disabled>Pause</button><label style="grid-auto-flow: column"><input type="checkbox" id="mute" /> mute</label></div>
+      <div class="row" id="scenarios"></div>
+      <label>Listener ground distance <span id="distV"></span><input type="range" id="dist" min="0" max="1" step="0.001" value="0.3" /></label>
+      <label>Listener altitude <span id="altV"></span><input type="range" id="alt" min="0" max="200000" step="500" value="0" /></label>
+      <div class="row" id="rates"></div>
+      <label>Simulation time <span id="tV"></span><input type="range" id="scrub" min="-20" max="3600" step="0.1" value="-20" /></label>
+      <div id="readout"></div>
+    </main>
+    <script type="module" src="./audio.ts"></script>
+  </body>
+</html>

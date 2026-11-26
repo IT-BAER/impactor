@@ -7,8 +7,10 @@ import {
 } from '@takram/three-atmosphere'
 import { Ellipsoid } from '@takram/three-geospatial'
 import { Group, Matrix4, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three'
-import type { GeoPoint, GlobeApi, ImpactScar, QualityPreset } from '../contracts'
+import type { GeoPoint, GlobeApi, ImpactScar, OceanOverlay, QualityPreset } from '../contracts'
 import { AtmosphereRig, type AtmosphereQuality } from './atmosphere'
+import { cloudFades } from './cloudFade'
+import { createCloudShell } from './cloudShell'
 import { GlobeControls, setLookAt } from './controls'
 import { DEG, ecefToGeodetic, enuBasis, geodeticToEcef } from './ellipsoid'
 import { pickSurface, screenRay } from './picking'
@@ -99,6 +101,9 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
   effectsRoot.name = 'effectsRoot'
   scene.add(effectsRoot)
 
+  const cloudShell = createCloudShell(shared)
+  scene.add(cloudShell)
+
   const atmosphere = new AtmosphereRig(renderer, scene, camera, shared, reportError)
   const heightAt = (lat: number, lon: number) => tiles.heightAt(lat, lon)
   const controls = new GlobeControls(camera, canvas, heightAt)
@@ -115,6 +120,9 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
   let scarSeq = 0
   let disposed = false
   let raf = 0
+  // Counters of the last completed frame; onFrame callbacks run before this frame renders.
+  let lastCalls = 0
+  let lastTriangles = 0
 
   const resize = () => {
     const w = Math.max(1, container.clientWidth)
@@ -148,6 +156,31 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
   applyQuality(quality)
   setDate(epochMs)
 
+  const renderFrame = (dtS: number, runCallbacks: boolean) => {
+    renderer.info.reset()
+    controls.update(Math.min(dtS, 0.1))
+    if (runCallbacks) for (const cb of callbacks) cb(dtS)
+    camera.updateMatrixWorld()
+    tiles.update(camera, canvas.height, performance.now() / 1000)
+    const [b0, b1] = tiles.blendRange()
+    shared.uBlendRange.value.set(b0, b1)
+    getAltitudeCorrectionOffset(camera.position, AtmosphereParameters.DEFAULT.bottomRadius, Ellipsoid.WGS84, shared.altitudeCorrection.value)
+    const altitudeM = ecefToGeodetic(camera.position.x, camera.position.y, camera.position.z).height
+    const fades = cloudFades(altitudeM, atmosphere.hasVolumetricClouds, atmosphere.volumetricCloudsActive)
+    atmosphere.setVolumetricFade(fades.volumetric, fades.volumetricActive)
+    cloudShell.material.uniforms.uOpacity!.value = fades.shell
+    cloudShell.material.uniforms.uTime!.value += dtS
+    cloudShell.visible = fades.shell > 0.001
+    const rect = canvas.getBoundingClientRect()
+    const { origin, dir } = screenRay(camera, canvas, rect.left + canvas.clientWidth / 2, rect.top + canvas.clientHeight / 2)
+    const hit = pickSurface(origin, dir, heightAt, 1)
+    focus.copy(hit ? hit.point : camera.position.clone().setLength(6.37e6))
+    atmosphere.update(sun, moon, eciToEcef, focus)
+    atmosphere.render(dtS)
+    lastCalls = renderer.info.render.calls
+    lastTriangles = renderer.info.render.triangles
+  }
+
   let last = performance.now()
   const frame = (now: number) => {
     if (disposed) return
@@ -155,19 +188,7 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
     const dtS = Math.max(0, (now - last) / 1000)
     last = now
     try {
-      renderer.info.reset()
-      controls.update(Math.min(dtS, 0.1))
-      for (const cb of callbacks) cb(dtS)
-      camera.updateMatrixWorld()
-      tiles.update(camera, canvas.height, now / 1000)
-      const [b0, b1] = tiles.blendRange()
-      shared.uBlendRange.value.set(b0, b1)
-      getAltitudeCorrectionOffset(camera.position, AtmosphereParameters.DEFAULT.bottomRadius, Ellipsoid.WGS84, shared.altitudeCorrection.value)
-      const { origin, dir } = screenRay(camera, canvas, canvas.getBoundingClientRect().left + canvas.clientWidth / 2, canvas.getBoundingClientRect().top + canvas.clientHeight / 2)
-      const hit = pickSurface(origin, dir, heightAt, 1)
-      focus.copy(hit ? hit.point : camera.position.clone().setLength(6.37e6))
-      atmosphere.update(sun, moon, eciToEcef, focus)
-      atmosphere.render(dtS)
+      renderFrame(dtS, true)
     } catch (e) {
       reportError(`frame: ${(e as Error).message}`)
     }
@@ -225,6 +246,27 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
       scars = []
       tiles.setScars([])
     },
+    captureFrame() {
+      // Without preserveDrawingBuffer the canvas is only readable in the task that rendered it.
+      renderFrame(0, false)
+      return new Promise<Blob>((resolve, reject) =>
+        canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('captureFrame: canvas.toBlob returned null'))), 'image/png'),
+      )
+    },
+    setOceanOverlay(overlay: OceanOverlay | null) {
+      if (!overlay) {
+        shared.uOceanMode.value = 0
+        shared.uOceanEta.value = null
+        shared.uOceanMax.value = null
+        return
+      }
+      const { westDeg, southDeg, eastDeg, northDeg } = overlay.bounds
+      shared.uOceanBounds.value.set(westDeg, southDeg, eastDeg, northDeg)
+      shared.uOceanEta.value = overlay.etaTexture
+      shared.uOceanMax.value = overlay.maxEtaTexture
+      // Solver packing: eta in r of etaTexture, running max in g of maxEtaTexture.
+      shared.uOceanMode.value = overlay.mode === 'max' ? 2 : 1
+    },
     dispose() {
       disposed = true
       cancelAnimationFrame(raf)
@@ -232,13 +274,14 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
       controls.dispose()
       tiles.dispose()
       atmosphere.dispose()
+      cloudShell.geometry.dispose()
+      cloudShell.material.dispose()
       renderer.dispose()
       canvas.remove()
     },
     stats() {
-      const info = renderer.info.render
       const g = ecefToGeodetic(camera.position.x, camera.position.y, camera.position.z)
-      return { ...tiles.stats(), drawCalls: info.calls, triangles: info.triangles, quality, altitudeM: g.height, epochMs }
+      return { ...tiles.stats(), drawCalls: lastCalls, triangles: lastTriangles, quality, altitudeM: g.height, epochMs }
     },
   }
   return api

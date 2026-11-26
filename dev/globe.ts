@@ -1,4 +1,5 @@
-import type { GeoPoint, QualityPreset } from '../src/contracts'
+import { DataTexture, FloatType, NearestFilter, RGBAFormat } from 'three'
+import type { GeoPoint, OceanOverlay, QualityPreset } from '../src/contracts'
 import { createGlobe, globeAttributions, type GlobeInstance } from '../src/globe'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
@@ -45,6 +46,34 @@ function toLocalInput(ms: number): string {
 let epochMs = Date.now()
 let lastPick: GeoPoint = { latDeg: 48.2082, lonDeg: 16.3738 }
 let pickText = 'click the globe to pick'
+
+/** Synthetic tsunami east of Japan: a Gaussian ring (eta in r) with a decaying maximum (g). */
+function syntheticOcean(): Omit<OceanOverlay, 'mode'> {
+  const bounds = { westDeg: 135, southDeg: 25, eastDeg: 165, northDeg: 50 }
+  const w = 360
+  const h = 300
+  const data = new Float32Array(w * h * 4)
+  const c = { lat: 37, lon: 150 }
+  const r0 = 4
+  const width = 0.5
+  for (let j = 0; j < h; j++) {
+    const lat = bounds.northDeg - ((j + 0.5) * (bounds.northDeg - bounds.southDeg)) / h
+    for (let i = 0; i < w; i++) {
+      const lon = bounds.westDeg + ((i + 0.5) * (bounds.eastDeg - bounds.westDeg)) / w
+      const dx = (lon - c.lon) * Math.cos(lat * (Math.PI / 180))
+      const r = Math.hypot(dx, lat - c.lat)
+      const k = (j * w + i) * 4
+      data[k] = 1.5 * Math.exp(-(((r - r0) / width) ** 2)) - 0.6 * Math.exp(-(((r - r0 + 1.4 * width) / width) ** 2))
+      data[k + 1] = r <= r0 + width ? 20 * Math.exp(-r / 1.2) + 0.02 : 0
+      data[k + 2] = -1
+      data[k + 3] = 1
+    }
+  }
+  const t = new DataTexture(data, w, h, RGBAFormat, FloatType)
+  t.minFilter = t.magFilter = NearestFilter
+  t.needsUpdate = true
+  return { etaTexture: t, maxEtaTexture: t, bounds }
+}
 
 function syncDateUi(): void {
   dateInput.value = toLocalInput(epochMs)
@@ -107,6 +136,28 @@ async function main(): Promise<void> {
     console.log('scar', id, lastPick)
   })
   $('clearScars').addEventListener('click', () => globe.clearScars())
+
+  const ocean = syntheticOcean()
+  const oceanModes = ['off', 'eta', 'max'] as const
+  let oceanMode = 0
+  $('ocean').addEventListener('click', () => {
+    oceanMode = (oceanMode + 1) % oceanModes.length
+    const mode = oceanModes[oceanMode]!
+    globe.setOceanOverlay(mode === 'off' ? null : { ...ocean, mode })
+    $('ocean').textContent = `Ocean overlay: ${mode}`
+  })
+  $('capture').addEventListener('click', async () => {
+    try {
+      const url = URL.createObjectURL(await globe.captureFrame())
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `globe-${new Date().toISOString().replace(/[:.]/g, '-')}.png`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (e) {
+      showError((e as Error).message)
+    }
+  })
 
   let down = { x: 0, y: 0 }
   globe.canvas.addEventListener('pointerdown', (e) => (down = { x: e.clientX, y: e.clientY }))

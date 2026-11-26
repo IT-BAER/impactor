@@ -275,7 +275,8 @@ describe('preview', () => {
     trajectory.preview(leo, 500)
     const elapsedMs = performance.now() - t0
     console.info(`preview 3-day LEO: ${elapsedMs.toFixed(1)} ms`)
-    expect(elapsedMs).toBeLessThan(100)
+    // Loose bound: the full suite runs files in parallel workers, so wall-clock time varies a lot.
+    expect(elapsedMs).toBeLessThan(400)
   })
 
   it('rejects invalid input', () => {

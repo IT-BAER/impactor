@@ -3,6 +3,7 @@ import {
   Effect,
   EffectComposer,
   EffectPass,
+  Pass,
   RenderPass,
   SMAAEffect,
   SMAAPreset,
@@ -110,6 +111,8 @@ export class AtmosphereRig {
   readonly aerial: AerialPerspectiveEffect
   private stars: Points<StarsGeometry, StarsMaterial> | null = null
   private clouds: CloudsEffect | null = null
+  private cloudBaseDensity: number[] = []
+  private volumetricActive = true
   private readonly generator: PrecomputedTexturesGenerator
   private textures: PrecomputedTextures | null = null
   private readonly exposure = new ExposureEffect(10)
@@ -201,6 +204,7 @@ export class AtmosphereRig {
   private createClouds(): CloudsEffect {
     const clouds = new CloudsEffect(this.camera)
     clouds.coverage = 0.36
+    this.cloudBaseDensity = clouds.cloudLayers.map((l) => l.densityScale)
     const loader = new TextureLoader()
     loader.load(
       `${ASSETS}clouds/local_weather.png`,
@@ -272,9 +276,12 @@ export class AtmosphereRig {
   private rebuildPasses(): void {
     for (const p of this.passes) {
       this.composer.removePass(p)
-      p.dispose()
+      // EffectPass.dispose() would also dispose the effects, which are reused across rebuilds.
+      const internal = p as unknown as { effects: Effect[]; listener: Parameters<Effect['removeEventListener']>[1] }
+      for (const e of internal.effects) e.removeEventListener('change', internal.listener)
+      Pass.prototype.dispose.call(p)
     }
-    const useClouds = this.quality.clouds != null && this.clouds != null
+    const useClouds = this.quality.clouds != null && this.clouds != null && this.volumetricActive
     if (useClouds) {
       this.aerial.overlay = this.clouds!.atmosphereOverlay
       this.aerial.shadow = this.clouds!.atmosphereShadow
@@ -292,6 +299,25 @@ export class AtmosphereRig {
     this.passes = [atmospherePass, tonePass]
     if (this.quality.smaa) this.passes.push(new EffectPass(this.camera, this.smaa))
     for (const p of this.passes) this.composer.addPass(p)
+  }
+
+  get hasVolumetricClouds(): boolean {
+    return this.quality.clouds != null
+  }
+
+  get volumetricCloudsActive(): boolean {
+    return this.volumetricActive
+  }
+
+  /** Scales the volumetric layer density and drops the clouds pass while it is inactive. */
+  setVolumetricFade(density: number, active: boolean): void {
+    if (active !== this.volumetricActive) {
+      this.volumetricActive = active
+      this.rebuildPasses()
+    }
+    const c = this.clouds
+    if (!c) return
+    c.cloudLayers.forEach((layer, i) => (layer.densityScale = (this.cloudBaseDensity[i] ?? 0) * density))
   }
 
   /** Per-frame state: sun/moon directions, star orientation and the point lights focus on. */
@@ -326,6 +352,7 @@ export class AtmosphereRig {
   dispose(): void {
     this.clouds?.events.removeEventListener('change', this.onCloudsChange)
     this.clouds?.dispose()
+    this.smaa.dispose()
     this.composer.dispose()
     this.generator.dispose()
     this.sky.geometry.dispose()
