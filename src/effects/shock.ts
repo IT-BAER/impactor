@@ -5,6 +5,11 @@ import { mulberry32, seedFrom } from './rng'
 import { shockShellRadiusM } from './schedule'
 import { gpuSprites } from './sprites'
 
+/** Peak opacity of the condensation shell (Wilson cloud) at its Fresnel edge. */
+const SHELL_PEAK_ALPHA = 0.16
+/** The shell is a hemisphere in the flat ENU frame; beyond a few hundred km the curved ground breaks that. */
+const SHELL_MAX_M = 400_000
+
 function smooth(a: number, b: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
   return t * t * (3 - 2 * t)
@@ -44,7 +49,9 @@ export function createShock(env: PartEnv): Part | null {
       group.visible = f.active.shock
       const t = f.tS
       const rs = shockShellRadiusM(sp, t, front)
-      const shellAlpha = rs === null ? 0 : (sp.burstAltM > 0 ? 0.55 : 0.4) * smooth(L, 1.6 * L, rs) * Math.exp(-Math.max(0, rs - 1.6 * L) / (6 * L))
+      // The air shock itself is nearly invisible: only a thin, short-lived condensation shell shows.
+      const shellAlpha =
+        rs === null ? 0 : SHELL_PEAK_ALPHA * smooth(L, 1.6 * L, rs) * Math.exp(-Math.max(0, rs - 1.6 * L) / (6 * L)) * (1 - smooth(0.5 * SHELL_MAX_M, SHELL_MAX_M, rs))
       shell.visible = shellAlpha > 0.003
       shell.position.set(0, 0, sp.burstAltM)
       shell.scale.setScalar(rs ?? 1)

@@ -31,6 +31,8 @@ const LUT_MIN_K = 500
 const LUT_MAX_K = 40_000
 const LUT_SIZE = 256
 const lut = new Float32Array(LUT_SIZE * 3)
+const lumLut = new Float64Array(LUT_SIZE)
+const SUN_TEMPERATURE_K = 5772
 
 for (let i = 0; i < LUT_SIZE; i++) {
   const t = LUT_MIN_K * Math.pow(LUT_MAX_K / LUT_MIN_K, i / (LUT_SIZE - 1))
@@ -42,20 +44,49 @@ for (let i = 0; i < LUT_SIZE; i++) {
   lut[i * 3] = r / m
   lut[i * 3 + 1] = g / m
   lut[i * 3 + 2] = b / m
+  lumLut[i] = Math.log(Math.max(1e-300, Y))
+}
+const SUN_Y = planckXyz(SUN_TEMPERATURE_K)[1]
+
+function lutPos(tempK: number): [number, number] {
+  const t = Math.min(LUT_MAX_K, Math.max(LUT_MIN_K, tempK))
+  const f = (Math.log(t / LUT_MIN_K) / Math.log(LUT_MAX_K / LUT_MIN_K)) * (LUT_SIZE - 1)
+  const i = Math.min(LUT_SIZE - 2, Math.floor(f))
+  return [i, f - i]
 }
 
 /** Linear sRGB colour of a blackbody, normalised so the largest channel is 1. */
 export function blackbodyRgb(tempK: number, out: [number, number, number] = [0, 0, 0]): [number, number, number] {
-  const t = Math.min(LUT_MAX_K, Math.max(LUT_MIN_K, tempK))
-  const f = (Math.log(t / LUT_MIN_K) / Math.log(LUT_MAX_K / LUT_MIN_K)) * (LUT_SIZE - 1)
-  const i = Math.min(LUT_SIZE - 2, Math.floor(f))
-  const w = f - i
+  const [i, w] = lutPos(tempK)
   for (let c = 0; c < 3; c++) out[c] = lut[i * 3 + c]! * (1 - w) + lut[(i + 1) * 3 + c]! * w
   return out
 }
 
-/** Radiance relative to a 6000 K surface (Stefan-Boltzmann T^4). */
-export function relativeRadiance(tempK: number): number {
-  const r = tempK / 6000
-  return r * r * r * r
+/** Photometric luminance of a blackbody relative to one at the solar photosphere temperature. */
+export function blackbodyLuminanceRel(tempK: number): number {
+  if (tempK < LUT_MIN_K) return 0
+  const [i, w] = lutPos(tempK)
+  return Math.exp(lumLut[i]! * (1 - w) + lumLut[i + 1]! * w) / SUN_Y
+}
+
+/**
+ * Sun irradiance at the top of the atmosphere in the globe's radiance units (Takram relative luminance):
+ * AtmosphereParameters.DEFAULT solarIrradiance x sunRadianceToRelativeLuminance. Luminance 1.75 = 132 klx.
+ */
+export const SUN_IRRADIANCE_TOA = [1.912, 1.71, 1.679] as const
+/** Luminance of the solar disc in the same units: 1.75 / (pi x 4.675e-3^2 sr). */
+export const SUN_DISC_LUMINANCE = 2.55e4
+/** Half-float frame buffers overflow at 65504; emission is clamped well below that. */
+export const MAX_RADIANCE = 2e4
+
+/** Linear sRGB radiance of an emissivity-1 blackbody surface in the globe's units, clamped to MAX_RADIANCE. */
+export function blackbodyRadiance(tempK: number, emissivity = 1, out: [number, number, number] = [0, 0, 0]): [number, number, number] {
+  blackbodyRgb(tempK, out)
+  const lum = 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2]
+  const L = Math.min(MAX_RADIANCE, SUN_DISC_LUMINANCE * blackbodyLuminanceRel(tempK) * emissivity)
+  const k = lum > 0 ? L / lum : 0
+  out[0] *= k
+  out[1] *= k
+  out[2] *= k
+  return out
 }

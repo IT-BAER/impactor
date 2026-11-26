@@ -2,18 +2,41 @@
 // Sizes and times come from the ImpactResult and the injected front function. Where the
 // result has no field for a purely visual quantity (cloud lifetimes, drift), a named
 // VISUAL_ constant or a stated kinematic estimate is used instead.
-import type { EntrySample, Front, ImpactResult, Regime } from '../contracts'
+import type { EntrySample, FireballResult, Front, ImpactResult, Quantity, Regime } from '../contracts'
+import { blackbodyLuminanceRel, SUN_DISC_LUMINANCE } from './blackbody'
 
 export const G = 9.81
 export const EARTH_RADIUS_M = 6_371_000
 const MT_J = 4.184e15
 
-/** Decay time of the glowing ionised trail behind the head. */
-export const VISUAL_ION_TAU_S = 1.5
-/** Fade time of the persistent dust and smoke trail. */
-export const VISUAL_DUST_TRAIL_TAU_S = 240
+/** Emissivity decay of the glowing (persistent) train behind the head; bright bolide trains glow for seconds. */
+export const VISUAL_ION_TAU_S = 3
+/** Cooling time of the hot wake gas from the head temperature towards a dull red glow. */
+export const VISUAL_TRAIN_COOL_TAU_S = 0.8
+/** Fade time of the persistent dust and smoke trail; the Chelyabinsk trail stayed visible for hours. */
+export const VISUAL_DUST_TRAIL_TAU_S = 1800
 /** Lateral turbulent spreading of trail dust. */
-export const VISUAL_DUST_SPREAD_MS = 3
+export const VISUAL_DUST_SPREAD_MS = 4
+/** Luminous efficiency of large bolides, of order 0.1 (Brown et al. 2002, Nature 420, 294). */
+export const LUMINOUS_EFFICIENCY = 0.1
+/** Globe radiance units per W/m^2 of daylight-like light: 1.75 units of solar illuminance per 1361 W/m^2. */
+export const UNITS_PER_W_M2 = 1.75 / 1361
+/** Ablation coefficient sigma = 0.014 s^2/km^2 (Ceplecha et al. 1998, Space Sci. Rev. 84, 327): kg ablated per J. */
+export const ABLATION_KG_PER_J = 1.4e-8
+/** Mass extinction of ~1 um silicate dust, 3 Q / (4 rho r) with Q = 2, rho = 2500 kg/m^3. */
+export const DUST_EXTINCTION_M2_PER_KG = 600
+/** Initial trail radius as a fraction of the cylindrical blast radius sqrt(E'/p); about 2 km wide for Chelyabinsk. */
+export const VISUAL_TRAIL_WIDTH_FRAC = 0.12
+/** Air pressure scale height for the trail width. */
+const PRESSURE_SCALE_HEIGHT_M = 7400
+/** Plumes larger than the scale height blow out of the atmosphere and rise ballistically (Melosh 1989, ch. 9). */
+const ATMOSPHERE_SCALE_HEIGHT_M = 8000
+/** Buoyant clouds stop below the mesopause; the 50 Mt Tsar Bomba cloud topped out near 67 km. */
+const BUOYANT_TOP_CAP_M = 80_000
+/** Display cap of ballistic vapour plumes (the flat ENU frame holds up to a few hundred km). */
+const BALLISTIC_TOP_CAP_M = 500_000
+/** Water thinner than this fraction of the impactor diameter has no visible water phase. */
+const VISUAL_MIN_WATER_FRACTION = 0.1
 /** Fade time of a non-ground smoke cloud (airburst remnant). */
 export const VISUAL_CLOUD_TAU_S = 600
 /** Base fade time of the long-term haze over a ground impact. */
@@ -181,14 +204,58 @@ export function headPowerW(s: EntrySample): number {
   return Math.max(0, s.energyLossJPerM * s.velocityMS)
 }
 
-/** HDR brightness of the head on a log scale of its power. */
-export function headIntensity(s: EntrySample): number {
-  return Math.max(0.15, Math.log10(Math.max(1, headPowerW(s))) - 7)
+/** Unclamped luminance of the head plasma in globe radiance units. */
+export function headLuminance(s: EntrySample): number {
+  return SUN_DISC_LUMINANCE * blackbodyLuminanceRel(headTemperatureK(s.velocityMS))
 }
 
-/** Radius of the glow around the head, from body size and power. */
-export function headHaloM(s: EntrySample): number {
-  return Math.max(3 * s.diameterM, 2e-3 * Math.cbrt(headPowerW(s)))
+/**
+ * Radius of a disc at the head temperature that radiates the head's light, I = tau P / (4 pi) W/sr:
+ * the flux at distance d is L pi r^2 / d^2 in globe units, so r = sqrt(k I / (pi L)).
+ */
+export function headGlowRadiusM(s: EntrySample): number {
+  const I = (LUMINOUS_EFFICIENCY * headPowerW(s)) / (4 * Math.PI)
+  const L = headLuminance(s)
+  return Math.max(0.5 * s.diameterM, L > 0 ? Math.sqrt((UNITS_PER_W_M2 * I) / (Math.PI * L)) : 0)
+}
+
+/** Initial radius of the dust trail: a fraction of the cylindrical blast radius sqrt(E'/p). */
+export function trailRadiusM(s: EntrySample): number {
+  const p = 101_325 * Math.exp(-Math.max(0, s.altitudeM) / PRESSURE_SCALE_HEIGHT_M)
+  return Math.max(s.diameterM, VISUAL_TRAIL_WIDTH_FRAC * Math.sqrt(Math.max(0, s.energyLossJPerM) / p))
+}
+
+/** Optical depth across a dust trail of radius r from the ablated mass per metre of path. */
+export function trailOpticalDepth(energyLossJPerM: number, radiusM: number): number {
+  return (DUST_EXTINCTION_M2_PER_KG * ABLATION_KG_PER_J * Math.max(0, energyLossJPerM)) / Math.max(1, 2 * radiusM)
+}
+
+function estimate(value: number, unit: 's' | 'm', eq: string): Quantity {
+  return { value, unit, source: { id: 'glasstone-dolan-1977', eq, note: 'visual estimate, not a physics output' } }
+}
+
+/**
+ * Fireball used by the visuals: the physics result, or for airbursts (no thermal output in the Collins
+ * model) a nuclear-test estimate with W in kt: max air-burst radius 0.061 W^0.4 km (Glasstone and Dolan
+ * 1977, 2.127: twice the breakaway radius), thermal maximum 0.0417 W^0.44 s (G&D ch. VII), most of the
+ * thermal pulse within 10 t_max.
+ */
+export function visualFireball(result: ImpactResult): FireballResult | null {
+  if (result.fireball) return result.fireball
+  if (result.regime !== 'airburst') return null
+  const kt = result.entry.releasedEnergyJ.value / 4.184e12
+  if (!(kt > 0)) return null
+  const tMax = 0.0417 * Math.pow(kt, 0.44)
+  return {
+    radiusM: estimate(61 * Math.pow(kt, 0.4), 'm', '2.127'),
+    maxRadiationTimeS: estimate(tMax, 's', 'ch. VII'),
+    irradiationDurationS: estimate(10 * tMax, 's', 'ch. VII'),
+  }
+}
+
+/** Cloud-top height: fit to the Glasstone and Dolan 1977 cloud-height chart (1 Mt about 22 km, 10 Mt about 35 km). */
+export function cloudTopM(energyJ: number): number {
+  return 22_000 * Math.pow(Math.max(1e-9, energyJ / MT_J), 0.2)
 }
 
 export interface FlashParams {
@@ -299,11 +366,12 @@ export function buildSchedule(result: ImpactResult, front: FrontFn): Schedule {
   const breakupAlt = result.entry.breakupAltitudeM?.value ?? null
   const breakupS = breakupAlt !== null ? timeAtAltitude(profile, breakupAlt) : null
 
-  const fb = result.fireball
+  const fb = visualFireball(result)
   const crater = result.crater
-  const water = result.water
+  const w0 = result.water
+  const water = w0 && w0.depthM >= VISUAL_MIN_WATER_FRACTION * result.scenario.impactor.diameterM ? w0 : null
   const lastSample = profile[profile.length - 1]
-  const terminalScale = lastSample ? headHaloM(lastSample) : 10
+  const terminalScale = lastSample ? 3 * headGlowRadiusM(lastSample) : 10
   const scaleM = fb?.radiusM.value ?? (crater ? crater.transientDiameterM.value / 2 : terminalScale)
 
   const tau1S = fb ? Math.max(0.01, fb.maxRadiationTimeS.value) : 0.05
@@ -324,11 +392,13 @@ export function buildSchedule(result: ImpactResult, front: FrontFn): Schedule {
     const tDurS = Math.max(2 * tMaxS, fb.irradiationDurationS.value)
     const mt = result.entry.releasedEnergyJ.value / MT_J
     const ground = result.regime === 'ground'
-    const low = burstAltM < 3 * R
-    const mushroom = mt >= 1 && low
-    const stabHeightM = mushroom ? Math.max(burstAltM + 2 * R, Math.min(25 * R, 50_000 + 3 * R)) : burstAltM + 3 * R
-    const liftS = Math.max(0.5 * tDurS, 5 * tMaxS)
-    const riseS = 8 * Math.sqrt((stabHeightM - burstAltM) / G)
+    const mushroom = mt >= 1
+    const blowout = ground && R > ATMOSPHERE_SCALE_HEIGHT_M
+    const top = Math.min(cloudTopM(result.entry.releasedEnergyJ.value), blowout ? BALLISTIC_TOP_CAP_M : BUOYANT_TOP_CAP_M)
+    const stabHeightM = Math.max(burstAltM + 2 * R, top)
+    // Buoyant rise after the thermal pulse (kinematic estimate); a blown-out plume rises ballistically at once.
+    const liftS = blowout ? tMaxS : Math.max(0.5 * tDurS, 5 * tMaxS)
+    const riseS = blowout ? Math.sqrt((2 * (stabHeightM - burstAltM)) / G) : 8 * Math.sqrt((stabHeightM - burstAltM) / G)
     const stabS = liftS + riseS
     const fadeS = ground ? VISUAL_HAZE_TAU_S * (1 + Math.log10(Math.max(1, mt)) / 4) : mushroom ? 3 * VISUAL_CLOUD_TAU_S : VISUAL_CLOUD_TAU_S
     plume = {
@@ -344,7 +414,7 @@ export function buildSchedule(result: ImpactResult, front: FrontFn): Schedule {
       liftS,
       riseS,
       stabS,
-      glowEndS: 3 * tDurS,
+      glowEndS: 2 * tDurS,
       spreadMS: ground || mushroom ? Math.max(15, stabHeightM / 600) : 5,
       fadeS,
       endS: Math.max(3 * tDurS, stabS + 5 * fadeS),
@@ -382,7 +452,7 @@ export function buildSchedule(result: ImpactResult, front: FrontFn): Schedule {
       const fallbackFadeS = Math.max(60, 0.5 * tLand)
       ejecta = {
         transientRadiusM: Rt,
-        excavationS: formationTimeS(crater.transientDiameterM.value),
+        excavationS: crater.formationTimeS.value > 0 ? crater.formationTimeS.value : formationTimeS(crater.transientDiameterM.value),
         maxRangeM,
         strength,
         fallbackFadeS,
@@ -396,7 +466,7 @@ export function buildSchedule(result: ImpactResult, front: FrontFn): Schedule {
   if (water && result.regime !== 'burnup' && result.regime !== 'airburst') {
     const Rc = water.cavityDiameterM.value / 2
     const Dc = water.cavityDepthM.value
-    const formS = formationTimeS(water.cavityDiameterM.value)
+    const formS = water.cavityFormationTimeS.value > 0 ? water.cavityFormationTimeS.value : formationTimeS(water.cavityDiameterM.value)
     const steamHeightM = 3 * Dc
     const steamRiseS = 8 * Math.sqrt(steamHeightM / G)
     const steamStartS = 0.5 * formS
@@ -504,6 +574,8 @@ export interface PlumeState {
   temperatureK: number
   /** 0..1 weight of thermal emission. */
   hotness: number
+  /** 0..1 blend of the cap from ellipsoid to vortex ring. */
+  torus: number
 }
 
 /** Shape of the fireball, mushroom cloud, dust column and haze as a function of time. */
@@ -517,7 +589,8 @@ export function plumeState(p: PlumeParams, tS: number): PlumeState {
   let radiusH = r * (1 + (p.mushroom ? 0.8 : 0.2) * e)
   let radiusV = r * (1 - (p.mushroom ? 0.45 : 0.1) * e)
   const temperatureK = fireballTemperatureK(p, t)
-  const hotness = 1 - smooth(p.tDurS, p.glowEndS, t)
+  // Soot and dust veil the cooling fireball from about half the thermal pulse on.
+  const hotness = 1 - smooth(0.5 * p.tDurS, p.glowEndS, t)
   let tau = 8 - 3 * smooth(p.tDurS, p.glowEndS, t)
   const after = Math.max(0, t - p.stabS)
   if (p.ground) {
@@ -551,6 +624,7 @@ export function plumeState(p: PlumeParams, tS: number): PlumeState {
     stemSigma,
     temperatureK,
     hotness,
+    torus: (p.mushroom ? 0.9 : 0.5) * e,
   }
 }
 
@@ -574,6 +648,7 @@ export function steamState(w: WaterParams, tS: number): PlumeState {
     stemSigma: (2.5 * fade) / stemRadius,
     temperatureK: 300,
     hotness: 0,
+    torus: 0,
   }
 }
 

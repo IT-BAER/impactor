@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest'
 import type { EffectContext, ImpactResult, QualityPreset } from '../contracts'
 import { effectsFixtures, fixtureFrontRadiusM } from './fixtures'
 import { createImpactVisual } from './index'
-import { activeEffects, buildSchedule, flashCurve, type SubEffect } from './schedule'
+import { blackbodyLuminanceRel } from './blackbody'
+import { activeEffects, buildSchedule, flashCurve, type SubEffect, trailOpticalDepth, visualFireball } from './schedule'
 
 function fixture(id: string): ImpactResult {
   const f = effectsFixtures().find((x) => x.id === id)
@@ -136,6 +137,39 @@ describe('sub-effect timing per regime', () => {
     const r = fixture('iron50m')
     const s = buildSchedule(r, fixtureFrontRadiusM(r))
     expect(on(r, s.entryStartS - 1)).toEqual([])
+  })
+})
+
+describe('physical visual quantities', () => {
+  it('blackbody luminance is 1 at the solar temperature and falls steeply when cooling', () => {
+    expect(blackbodyLuminanceRel(5772)).toBeCloseTo(1, 3)
+    expect(blackbodyLuminanceRel(10_000)).toBeGreaterThan(3)
+    expect(blackbodyLuminanceRel(1500)).toBeLessThan(1e-4)
+    expect(blackbodyLuminanceRel(2000)).toBeGreaterThan(blackbodyLuminanceRel(1500))
+  })
+
+  it('airburst without a physics fireball gets the Glasstone-Dolan estimate', () => {
+    const r = structuredClone(fixture('airburst20m'))
+    r.fireball = null
+    r.entry.releasedEnergyJ.value = 11_700 * 4.184e12
+    const fb = visualFireball(r)!
+    expect(fb.radiusM.value).toBeCloseTo(61 * Math.pow(11_700, 0.4), 0)
+    expect(fb.maxRadiationTimeS.value).toBeCloseTo(0.0417 * Math.pow(11_700, 0.44), 3)
+    expect(buildSchedule(r, fixtureFrontRadiusM(r)).plume).not.toBeNull()
+    expect(visualFireball(fixture('iron50m'))).toEqual(fixture('iron50m').fireball)
+  })
+
+  it('a water layer far thinner than the impactor has no water phase', () => {
+    const r = structuredClone(fixture('stony1kmOcean'))
+    r.water!.depthM = 0.75
+    expect(buildSchedule(r, fixtureFrontRadiusM(r)).water).toBeNull()
+    expect(buildSchedule(fixture('stony1kmOcean'), fixtureFrontRadiusM(fixture('stony1kmOcean'))).water).not.toBeNull()
+  })
+
+  it('trail opacity grows with energy deposition and thins as it spreads', () => {
+    expect(trailOpticalDepth(1e12, 800)).toBeGreaterThan(1)
+    expect(trailOpticalDepth(1e6, 800)).toBeLessThan(0.05)
+    expect(trailOpticalDepth(1e10, 2000)).toBeLessThan(trailOpticalDepth(1e10, 500))
   })
 })
 

@@ -1,11 +1,8 @@
 import { BackSide, BoxGeometry, FrontSide, Mesh, type ShaderMaterial, type Vector3 } from 'three'
-import { blackbodyRgb, relativeRadiance } from './blackbody'
+import { blackbodyRadiance } from './blackbody'
 import type { EffectBudget } from './budgets'
 import { type SharedUniforms, volumeMaterial } from './materials'
 import type { PlumeState } from './schedule'
-
-/** Radiance scale of thermal emission relative to the lit smoke (linear HDR). */
-const EMISSION_SCALE = 3
 
 const rgb: [number, number, number] = [0, 0, 0]
 
@@ -36,13 +33,13 @@ export class VolumeObject {
     ;(u.uBoxHalf!.value as Vector3).set(halfXY, halfXY, hz)
     ;(u.uBall!.value as { set(x: number, y: number, z: number, w: number): void }).set(st.centerZ, st.radiusH, st.radiusV, st.sigma)
     ;(u.uStem!.value as Vector3).set(st.stemRadius, st.stemTop, hasStem ? st.stemSigma : 0)
-    const tc = st.temperatureK * 1.25
-    const te = st.temperatureK * 0.8
-    blackbodyRgb(tc, rgb)
-    ;(u.uHotCore!.value as Vector3).set(rgb[0], rgb[1], rgb[2]).multiplyScalar(relativeRadiance(tc) * EMISSION_SCALE)
-    blackbodyRgb(te, rgb)
-    ;(u.uHotEdge!.value as Vector3).set(rgb[0], rgb[1], rgb[2]).multiplyScalar(relativeRadiance(te) * EMISSION_SCALE)
+    // Effective temperature at the core and the cooler, partly transparent rim of the fireball.
+    blackbodyRadiance(st.temperatureK * 1.15, 1, rgb)
+    ;(u.uHotCore!.value as Vector3).set(rgb[0], rgb[1], rgb[2])
+    blackbodyRadiance(st.temperatureK * 0.8, 1, rgb)
+    ;(u.uHotEdge!.value as Vector3).set(rgb[0], rgb[1], rgb[2])
     u.uHotness!.value = st.hotness
+    u.uTorus!.value = st.torus
     u.uPhase!.value = phase
     ;(u.uCamLocal!.value as Vector3).copy(camLocal)
     const margin = 1.02

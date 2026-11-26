@@ -11,6 +11,15 @@ import {
   Vector3,
   Vector4,
 } from 'three'
+import { MAX_RADIANCE, SUN_IRRADIANCE_TOA } from './blackbody'
+
+/** Mean Earth radius; effect shaders drop positions by r^2 / 2R so wide effects follow the curved ground. */
+const EARTH_R = '6371000.0'
+const GLSL_CONSTS = /* glsl */ `
+const float EARTH_R = ${EARTH_R};
+const float MAX_RADIANCE = ${MAX_RADIANCE.toFixed(1)};
+float groundZ(vec2 xy) { return -dot(xy, xy) / (2.0 * EARTH_R); }
+`
 
 export interface SharedUniforms {
   uSunLocal: { value: Vector3 }
@@ -24,22 +33,33 @@ export interface SharedUniforms {
 export function createSharedUniforms(noise: Data3DTexture): SharedUniforms {
   return {
     uSunLocal: { value: new Vector3(0, 0, 1) },
-    uSunColor: { value: new Vector3(3, 3, 3) },
-    uSkyColor: { value: new Vector3(0.2, 0.25, 0.35) },
+    uSunColor: { value: new Vector3(0.5, 0.5, 0.5) },
+    uSkyColor: { value: new Vector3(0.05, 0.06, 0.08) },
     uPxAngle: { value: 1e-3 },
     uNoise: { value: noise },
   }
 }
 
-/** Sun radiance reddened by the air mass and a sky ambient term, from the local sun direction. */
+/** Vertical optical depth of the clear atmosphere (Rayleigh, Takram default coefficients x 8 km, plus 0.03 aerosol). */
+const ZENITH_OPTICAL_DEPTH = [0.076, 0.138, 0.295] as const
+/** Clear-sky diffuse irradiance on a horizontal surface as a fraction of the direct beam, per channel (blue sky). */
+const SKY_FRACTION = [0.1, 0.15, 0.26] as const
+
+/**
+ * uSunColor = E_sun / pi: radiance of a white Lambertian surface facing the sun, in the globe's units
+ * (see SUN_IRRADIANCE_TOA), so lit smoke matches the brightness of the terrain under the same sun.
+ */
 export function updateLighting(u: SharedUniforms, sunLocal: Vector3): void {
   u.uSunLocal.value.copy(sunLocal)
   const el = sunLocal.z
   const day = Math.min(1, Math.max(0, (el + 0.08) / 0.2))
-  const s = day * day * (3 - 2 * day)
+  const s = (day * day * (3 - 2 * day)) / Math.PI
   const air = 1 / Math.max(0.06, el + 0.06)
-  u.uSunColor.value.set(Math.exp(-0.035 * air), Math.exp(-0.085 * air), Math.exp(-0.2 * air)).multiplyScalar(3 * s)
-  u.uSkyColor.value.set(0.3, 0.42, 0.62).multiplyScalar(0.55 * s).addScalar(0.012)
+  const E = SUN_IRRADIANCE_TOA
+  const T = ZENITH_OPTICAL_DEPTH
+  u.uSunColor.value.set(E[0] * Math.exp(-T[0] * air), E[1] * Math.exp(-T[1] * air), E[2] * Math.exp(-T[2] * air)).multiplyScalar(s)
+  const k = Math.max(0, el) * s
+  u.uSkyColor.value.set(E[0] * SKY_FRACTION[0] * k, E[1] * SKY_FRACTION[1] * k, E[2] * SKY_FRACTION[2] * k).addScalar(2e-4)
 }
 
 function premultiplied(m: ShaderMaterial): ShaderMaterial {
@@ -69,6 +89,7 @@ const CULL = 'gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return;'
 const BILLBOARD = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_vertex>
+${GLSL_CONSTS}
 uniform float uPxAngle;
 uniform float uMinPx;
 uniform vec3 uSunLocal;
@@ -108,7 +129,7 @@ vec4 billboard(vec3 center, vec3 axisL, float halfW) {
   vec3 pos = c.xyz + ax * position.x * l + side * position.y * w;
   vec3 upV = normalize((modelViewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz);
   vUv = position.xy;
-  vLocalZ = center.z + dot(pos - c.xyz, upV);
+  vLocalZ = center.z - groundZ(center.xy) + dot(pos - c.xyz, upV);
   vHalfW = w;
   vAxV = ax;
   vSideV = side;
@@ -121,6 +142,7 @@ vec4 billboard(vec3 center, vec3 axisL, float halfW) {
 const FRAG_HEAD = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
+${GLSL_CONSTS}
 uniform sampler3D uNoise;
 uniform vec3 uSunColor;
 uniform vec3 uSkyColor;
@@ -144,7 +166,7 @@ void main() {
   if (r2 >= 1.0) discard;
   float fall = (exp(-r2 * 6.0) + 0.08 * exp(-r2 * 1.5)) * (1.0 - r2);
   float ground = smoothstep(-0.3 * vHalfW, 0.3 * vHalfW, vLocalZ);
-  gl_FragColor = vec4(vColor.rgb * vColor.a * fall * vEnergy * ground, 0.0);
+  gl_FragColor = vec4(min(vColor.rgb * vColor.a * fall * vEnergy * ground, vec3(MAX_RADIANCE)), 0.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -163,9 +185,9 @@ void main() {
   float a = clamp(vColor.a * dens, 0.0, 1.0) * smoothstep(0.0, 0.35 * vHalfW, vLocalZ);
   if (a < 0.002) discard;
   vec3 nrm = normalize(vAxV * vUv.x + vSideV * vUv.y + vToCamV * sqrt(d));
-  float lam = clamp(dot(nrm, vSunV) * 0.6 + 0.4, 0.0, 1.0);
-  float fwd = pow(max(0.0, dot(-vToCamV, vSunV)), 8.0) * 0.6;
-  vec3 col = vColor.rgb * (uSkyColor + uSunColor * (lam + fwd));
+  float lam = clamp(dot(nrm, vSunV) * 0.8 + 0.2, 0.0, 1.0);
+  float fwd = pow(max(0.0, dot(-vToCamV, vSunV)), 8.0) * 0.6 * (1.0 - a);
+  vec3 col = vColor.rgb * (uSkyColor * (0.7 + 0.3 * nrm.z) + uSunColor * (lam + fwd));
   gl_FragColor = vec4(col * a, a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -219,6 +241,7 @@ void main() {
     a *= exp(-age / uFade);
   }
   if (a < 0.003) { ${CULL} }
+  p.z += groundZ(p.xy);
   vColor = vec4(uAlbedo * (0.75 + 0.5 * fract(iLand.w * 7.31)), a);
   vSeed = iLand.w;
   gl_Position = billboard(p, vec3(0.0), size);
@@ -240,6 +263,7 @@ void main() {
   float r = max(0.0, uR - iRing.y * uW);
   float s = uSize * (0.6 + 0.8 * fract(iRing.w * 13.7));
   vec3 p = vec3(cos(iRing.x) * r, sin(iRing.x) * r, 0.35 * s + iRing.z * uH);
+  p.z += groundZ(p.xy);
   vColor = vec4(uAlbedo * (0.8 + 0.4 * fract(iRing.w * 5.1)), uAlpha * (1.0 - 0.7 * iRing.y) * (1.0 - 0.6 * iRing.z));
   vSeed = iRing.w;
   gl_Position = billboard(p, vec3(0.0), s);
@@ -316,6 +340,7 @@ varying vec2 vUV;
 const SHEET_VERT = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_vertex>
+${GLSL_CONSTS}
 uniform float uR0;
 uniform float uFlare;
 uniform float uH;
@@ -326,6 +351,7 @@ void main() {
   float v = position.y;
   float r = uR0 + v * uFlare;
   vec3 p = vec3(cos(ang) * r, sin(ang) * r, v * uH);
+  p.z += groundZ(p.xy);
   vec3 nL = normalize(vec3(cos(ang) * uH, sin(ang) * uH, -uFlare));
   vec4 c = modelViewMatrix * vec4(p, 1.0);
   vLocal = p;
@@ -394,6 +420,7 @@ export function sheetMaterial(shared: SharedUniforms, albedo: Vector3, jag: numb
 const CAVITY_VERT = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_vertex>
+${GLSL_CONSTS}
 uniform float uR;
 uniform float uDepth;
 uniform vec3 uSunLocal;
@@ -404,6 +431,7 @@ void main() {
   float z = -uDepth * (1.0 - rho * rho);
   float dzdr = 2.0 * uDepth * rho / max(uR, 1.0);
   vec3 p = vec3(cos(ang) * rho * uR, sin(ang) * rho * uR, z);
+  p.z += groundZ(p.xy);
   vec3 nL = normalize(vec3(-dzdr * cos(ang), -dzdr * sin(ang), 1.0));
   vec4 c = modelViewMatrix * vec4(p, 1.0);
   vLocal = p;
@@ -488,6 +516,7 @@ void main() {
 const SHELL_FRAG = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
+${GLSL_CONSTS}
 uniform vec3 uSunColor;
 uniform vec3 uSkyColor;
 uniform float uAlpha;
@@ -495,10 +524,11 @@ uniform float uRadius;
 ${SURFACE_VARYINGS}
 void main() {
   #include <logdepthbuf_fragment>
-  if (vLocal.z < 0.0) discard;
+  float zg = vLocal.z - groundZ(vLocal.xy);
+  if (zg < 0.0) discard;
   vec3 n = normalize(vNormalV);
-  float fres = pow(1.0 - abs(dot(n, normalize(vViewV))), 3.0);
-  float a = uAlpha * fres * smoothstep(0.0, 0.04 * uRadius, vLocal.z);
+  float fres = pow(1.0 - abs(dot(n, normalize(vViewV))), 4.0);
+  float a = uAlpha * fres * smoothstep(0.0, 0.04 * uRadius, zg);
   if (a < 0.002) discard;
   float lam = abs(dot(n, vSunV)) * 0.5 + 0.5;
   vec3 col = vec3(0.9, 0.92, 0.95) * (uSkyColor + uSunColor * lam);
@@ -541,6 +571,7 @@ void main() {
 const VOLUME_FRAG = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
+${GLSL_CONSTS}
 uniform sampler3D uNoise;
 uniform vec3 uSunLocal;
 uniform vec3 uSunColor;
@@ -555,6 +586,7 @@ uniform vec3 uHotEdge;
 uniform float uHotness;
 uniform vec3 uAlbedo;
 uniform float uPhase;
+uniform float uTorus;
 varying vec3 vLocal;
 
 float fbm(vec3 p) {
@@ -570,9 +602,13 @@ float fbm(vec3 p) {
   return s / norm;
 }
 
+// Ellipsoid that turns into a vortex ring (toroidal cap) as uTorus goes to 1.
 float shapeBall(vec3 p) {
   vec3 q = vec3(p.xy, p.z - uBall.x) / vec3(uBall.y, uBall.y, uBall.z);
-  return 1.0 - length(q);
+  float e = 1.0 - length(q);
+  if (uTorus <= 0.0) return e;
+  float t = 1.0 - length(vec2(length(q.xy) - 0.55, q.z * 1.15)) / 0.5;
+  return mix(e, max(t, e - 0.85), uTorus);
 }
 
 float shapeStem(vec3 p) {
@@ -584,7 +620,7 @@ float shapeStem(vec3 p) {
 // Extinction per metre at p; core = 0..1 depth inside the ball for the emission colour.
 float density(vec3 p, out float core) {
   core = 0.0;
-  if (p.z < 0.0) return 0.0;
+  if (p.z < groundZ(p.xy)) return 0.0;
   float b = shapeBall(p);
   float s = shapeStem(p);
   if (b < -0.35 && s < -0.35) return 0.0;
@@ -592,12 +628,15 @@ float density(vec3 p, out float core) {
   float n = fbm(q * 0.55 + vec3(0.0, 0.0, -uPhase));
   float db = smoothstep(0.0, 0.45, b + (n - 0.5) * 0.7);
   float ds = smoothstep(0.0, 0.5, s + (n - 0.5) * 0.9);
-  core = clamp(b * 1.6, 0.0, 1.0);
-  return db * uBall.w + ds * uStem.z;
+  float sb = db * uBall.w;
+  float sigma = sb + ds * uStem.z;
+  // Only the fireball emits; the dust stem scatters. core carries both the depth and the ball share.
+  core = clamp(b * 1.6, 0.0, 1.0) * (sigma > 0.0 ? sb / sigma : 0.0);
+  return sigma;
 }
 
 float shapeDensity(vec3 p) {
-  if (p.z < 0.0) return 0.0;
+  if (p.z < groundZ(p.xy)) return 0.0;
   return smoothstep(-0.1, 0.3, shapeBall(p)) * uBall.w + smoothstep(-0.1, 0.3, shapeStem(p)) * uStem.z;
 }
 
@@ -618,7 +657,7 @@ void main() {
   vec2 h = boxHit(ro, rd);
   float t0 = max(h.x, 0.0);
   float t1 = h.y;
-  if (rd.z < 0.0) t1 = min(t1, -ro.z / rd.z);
+  if (rd.z < 0.0) t1 = min(t1, (groundZ(uBoxHalf.xy) - ro.z) / rd.z);
   if (t1 <= t0) discard;
   float dt = (t1 - t0) / float(STEPS);
   float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -641,7 +680,7 @@ void main() {
       for (int j = 1; j <= LIGHT_STEPS; j++) od += shapeDensity(p + uSunLocal * (lightStep * float(j)));
       lt = exp(-od * lightStep);
       #endif
-      vec3 emit = mix(uHotEdge, uHotCore, core) * uHotness;
+      vec3 emit = mix(uHotEdge, uHotCore, core * core) * uHotness * step(1e-3, core);
       vec3 scat = uAlbedo * (uSkyColor + uSunColor * lt * phase) * (1.0 - 0.8 * uHotness);
       col += T * a * (emit + scat);
       T *= 1.0 - a;
@@ -651,7 +690,7 @@ void main() {
   }
   float alpha = 1.0 - T;
   if (alpha < 0.002) discard;
-  gl_FragColor = vec4(col, alpha);
+  gl_FragColor = vec4(min(col, vec3(MAX_RADIANCE)), alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -677,6 +716,7 @@ export function volumeMaterial(shared: SharedUniforms, steps: number, lightSteps
       uHotness: { value: 0 },
       uAlbedo: { value: new Vector3(0.5, 0.5, 0.5) },
       uPhase: { value: 0 },
+      uTorus: { value: 0 },
     },
   })
   return premultiplied(m)

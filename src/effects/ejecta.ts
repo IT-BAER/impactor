@@ -39,7 +39,8 @@ export function createEjecta(env: PartEnv): Part | null {
     land[i * 4 + 2] = T
     land[i * 4 + 3] = rng()
   }
-  const albedo = env.result.water ? new Vector3(0.52, 0.52, 0.53) : new Vector3(0.36, 0.3, 0.25)
+  // Excavated rock and melt: dark brown; wet ejecta from the seafloor greyer.
+  const albedo = env.schedule.water ? new Vector3(0.4, 0.4, 0.41) : new Vector3(0.26, 0.22, 0.18)
   const pMat = ballisticMaterial(shared, albedo)
   pMat.uniforms.uFade!.value = e.fallbackFadeS
   pMat.uniforms.uGrowth!.value = 0.012 * Rt

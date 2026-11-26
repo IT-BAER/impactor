@@ -1,23 +1,36 @@
 import { Group } from 'three'
 import type { EntrySample } from '../contracts'
-import { blackbodyRgb } from './blackbody'
+import { blackbodyRadiance } from './blackbody'
 import { cpuSpriteMaterial } from './materials'
 import type { Frame, Part, PartEnv } from './part'
 import { mulberry32, seedFrom } from './rng'
 import {
+  fireballTemperatureK,
   flashCurve,
-  headHaloM,
-  headIntensity,
+  headGlowRadiusM,
   headTemperatureK,
+  plumeState,
   sampleProfile,
   timeAtAltitude,
+  trailOpticalDepth,
+  trailRadiusM,
   VISUAL_DUST_SPREAD_MS,
   VISUAL_DUST_TRAIL_TAU_S,
   VISUAL_ION_TAU_S,
+  VISUAL_TRAIN_COOL_TAU_S,
 } from './schedule'
 import { SpriteBatch } from './sprites'
 
-const DUST_ALBEDO = [0.42, 0.4, 0.37] as const
+/** Sunlit meteoric smoke high on the path is pale grey; the energetic low part carries brown soot and dust. */
+const DUST_ALBEDO_HIGH = [0.5, 0.48, 0.45] as const
+const DUST_ALBEDO_LOW = [0.3, 0.26, 0.22] as const
+/** Sprite half width that holds the flux of a uniform disc of radius r under the emissive falloff (integral 0.17 pi). */
+const DISC_TO_SPRITE = 2.43
+/** Glare around a source brighter than the sky: forward scattering in the air plus the eye or lens point spread. */
+const AUREOLE_FRACTION = 1e-3
+const AUREOLE_SIZE = 2.5
+/** Temperature the wake gas cools towards while it still glows (dull red). */
+const TRAIN_FLOOR_K = 900
 
 function smooth(a: number, b: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
@@ -26,10 +39,10 @@ function smooth(a: number, b: number, x: number): number {
 
 /** Light drift of trail dust by an assumed wind profile with height (visual, not physics). */
 function windAt(z: number): [number, number] {
-  return [6 + 3e-4 * z, 2 * Math.sin(z / 6000)]
+  return [6 + 6e-4 * z, 3 * Math.sin(z / 6000)]
 }
 
-/** Entry head, fragment swarm after breakup, ionised trail and persistent dust trail. */
+/** Entry head, fragment swarm after breakup, glowing train and persistent dust trail. */
 export function createEntry(env: PartEnv): Part {
   const { schedule: s, result, budget, shared } = env
   const profile = result.entry.profile
@@ -58,11 +71,11 @@ export function createEntry(env: PartEnv): Part {
     y: new Float64Array(n),
     z: new Float64Array(n),
     t: new Float64Array(n),
-    intensity: new Float64Array(n),
     temp: new Float64Array(n),
-    halo: new Float64Array(n),
-    diam: new Float64Array(n),
-    dust: new Float64Array(n),
+    glowR: new Float64Array(n),
+    trailR: new Float64Array(n),
+    loss: new Float64Array(n),
+    mix: new Float64Array(n),
   }
   const pt: [number, number, number] = [0, 0, 0]
   for (let i = 0; i < n; i++) {
@@ -75,11 +88,11 @@ export function createEntry(env: PartEnv): Part {
     node.y[i] = pt[1]
     node.z[i] = pt[2]
     node.t[i] = t
-    node.intensity[i] = headIntensity(smp)
     node.temp[i] = headTemperatureK(smp.velocityMS)
-    node.halo[i] = headHaloM(smp)
-    node.diam[i] = smp.diameterM
-    node.dust[i] = maxLoss > 0 ? Math.sqrt(Math.max(0, smp.energyLossJPerM) / maxLoss) : 0
+    node.glowR[i] = headGlowRadiusM(smp)
+    node.trailR[i] = Math.max(trailRadiusM(smp), node.glowR[i]!)
+    node.loss[i] = smp.energyLossJPerM
+    node.mix[i] = maxLoss > 0 ? Math.sqrt(Math.max(0, smp.energyLossJPerM) / maxLoss) : 0
   }
 
   // Basis across the path for the fragment swarm.
@@ -94,7 +107,6 @@ export function createEntry(env: PartEnv): Part {
     along: rng(),
     size: 0.5 + rng(),
   }))
-  const d0 = first?.diameterM ?? 1
   const col: [number, number, number] = [0, 0, 0]
 
   return {
@@ -106,64 +118,79 @@ export function createEntry(env: PartEnv): Part {
       dust.begin()
       if (active.entryHead && sampleProfile(profile, t, smp)) {
         path.point(path.lengthAtAltitude(smp.altitudeM), pt)
-        const I = headIntensity(smp)
-        blackbodyRgb(headTemperatureK(smp.velocityMS), col)
-        const halo = headHaloM(smp)
-        const core = 1.5 * smp.diameterM
-        const coreAlpha = active.fragments ? Math.min(1, Math.max(0.25, d0 / smp.diameterM)) : 1
-        glow.push(pt[0], pt[1], pt[2], u[0] * core * 1.5, u[1] * core * 1.5, u[2] * core * 1.5, core, col[0] * I * 2, col[1] * I * 2, col[2] * I * 2, coreAlpha, 0)
-        const hl = halo * 1.8
-        glow.push(pt[0] + u[0] * halo * 0.6, pt[1] + u[1] * halo * 0.6, pt[2] + u[2] * halo * 0.6, u[0] * hl, u[1] * hl, u[2] * hl, halo, col[0] * I * 0.35, col[1] * I * 0.35, col[2] * I * 0.35, 1, 0)
+        blackbodyRadiance(headTemperatureK(smp.velocityMS), 1, col)
+        const r = headGlowRadiusM(smp)
+        const w = DISC_TO_SPRITE * r
         if (active.fragments) {
-          const spread = 0.5 * smp.diameterM
-          const fw = Math.max((1.5 * d0) / Math.cbrt(nf), 0.06 * halo)
-          const fi = (1.5 * I) / Math.sqrt(nf)
+          // After breakup the light comes from a swarm spread over the current (pancake) diameter.
+          const spread = 0.5 * smp.diameterM + r
+          const fw = w / Math.sqrt(nf)
           for (const fr of frag) {
             const c = Math.cos(fr.phi) * fr.r * spread
             const sn = Math.sin(fr.phi) * fr.r * spread
-            const al = fr.along * 1.2 * smp.diameterM
-            const w = fw * fr.size
+            const al = fr.along * 1.5 * spread
+            const fwi = fw * fr.size
             glow.push(
               pt[0] + e1[0] * c + e2[0] * sn + u[0] * al,
               pt[1] + e1[1] * c + e2[1] * sn + u[1] * al,
               pt[2] + e1[2] * c + e2[2] * sn + u[2] * al,
-              u[0] * w * 3,
-              u[1] * w * 3,
-              u[2] * w * 3,
-              w,
-              col[0] * fi,
-              col[1] * fi,
-              col[2] * fi,
-              1,
+              0,
+              0,
+              0,
+              fwi,
+              col[0],
+              col[1],
+              col[2],
+              1 / (fr.size * fr.size),
               0,
             )
           }
+        } else {
+          glow.push(pt[0], pt[1], pt[2], 0, 0, 0, w, col[0], col[1], col[2], 1, 0)
         }
+        const wa = AUREOLE_SIZE * w
+        glow.push(pt[0], pt[1], pt[2], 0, 0, 0, wa, col[0], col[1], col[2], AUREOLE_FRACTION, 0)
       }
       if (active.ionTrail) {
         for (let i = 0; i < n; i++) {
           const age = t - node.t[i]!
           if (age < 0) continue
-          const a = Math.exp(-age / VISUAL_ION_TAU_S)
-          if (a < 2e-3) continue
-          blackbodyRgb(Math.max(1500, node.temp[i]! * (0.75 - 0.25 * Math.min(1, age / 5))), col)
-          const I = 0.5 * node.intensity[i]! * a
-          const w = 0.35 * node.halo[i]! * (1 + 0.3 * age)
-          const hl = Math.max(0.8 * spacing, w)
-          glow.push(node.x[i]!, node.y[i]!, node.z[i]!, u[0] * hl, u[1] * hl, u[2] * hl, w, col[0] * I, col[1] * I, col[2] * I, 1, 0)
+          const eps = 0.5 * Math.exp(-age / VISUAL_ION_TAU_S)
+          const T = TRAIN_FLOOR_K + (node.temp[i]! - TRAIN_FLOOR_K) * Math.exp(-age / VISUAL_TRAIN_COOL_TAU_S)
+          blackbodyRadiance(T, eps, col)
+          if (col[0] < 1e-3) continue
+          const w = DISC_TO_SPRITE * node.glowR[i]! * (1 + 0.6 * age)
+          // Round sprites: the elongated billboard path draws nothing (see fx-pass.md); overlap covers the spacing.
+          const wr = Math.max(0.6 * spacing, w)
+          const k = (w * w) / (wr * wr)
+          glow.push(node.x[i]!, node.y[i]!, node.z[i]!, 0, 0, 0, wr, col[0] * k, col[1] * k, col[2] * k, 1, 0)
         }
       }
       if (active.dustTrail) {
         for (let i = 0; i < n; i++) {
           const age = t - node.t[i]!
           if (age < 0) continue
-          const a = 0.8 * node.dust[i]! * smooth(0, 3, age) * Math.exp(-age / VISUAL_DUST_TRAIL_TAU_S)
+          const r = node.trailR[i]! + VISUAL_DUST_SPREAD_MS * age
+          const tau = trailOpticalDepth(node.loss[i]!, r)
+          const a = Math.min(0.97, 1 - Math.exp(-tau)) * smooth(0, 1.5, age) * Math.exp(-age / VISUAL_DUST_TRAIL_TAU_S)
           if (a < 0.004) continue
           const z = node.z[i]!
           const [wx, wy] = windAt(z)
-          const w = 0.5 * node.halo[i]! + 2 * node.diam[i]! + VISUAL_DUST_SPREAD_MS * age
-          const hl = Math.max(0.75 * spacing, w)
-          dust.push(node.x[i]! + wx * age, node.y[i]! + wy * age, z, u[0] * hl, u[1] * hl, u[2] * hl, w, DUST_ALBEDO[0], DUST_ALBEDO[1], DUST_ALBEDO[2], a, (i * 0.137) % 1)
+          const m = node.mix[i]!
+          dust.push(
+            node.x[i]! + wx * age,
+            node.y[i]! + wy * age,
+            z,
+            0,
+            0,
+            0,
+            Math.max(0.75 * spacing, r),
+            DUST_ALBEDO_HIGH[0] + (DUST_ALBEDO_LOW[0] - DUST_ALBEDO_HIGH[0]) * m,
+            DUST_ALBEDO_HIGH[1] + (DUST_ALBEDO_LOW[1] - DUST_ALBEDO_HIGH[1]) * m,
+            DUST_ALBEDO_HIGH[2] + (DUST_ALBEDO_LOW[2] - DUST_ALBEDO_HIGH[2]) * m,
+            a,
+            (i * 0.137) % 1,
+          )
         }
       }
       glow.end()
@@ -176,7 +203,7 @@ export function createEntry(env: PartEnv): Part {
   }
 }
 
-/** Impact or burst flash at the burst point, from the flash time curve. */
+/** Impact or burst flash: glare around the fireball at its blackbody radiance, from the flash time curve. */
 export function createFlash(env: PartEnv): Part {
   const s = env.schedule
   const group = new Group()
@@ -185,8 +212,7 @@ export function createFlash(env: PartEnv): Part {
   group.add(batch.mesh)
   const col: [number, number, number] = [0, 0, 0]
   const [px, py, pz] = s.flash.point
-  const R = s.flash.scaleM
-  const lift = pz > 0 ? 0 : 0.3 * R
+  const p = s.plume
   return {
     object: group,
     update(f: Frame): void {
@@ -194,12 +220,13 @@ export function createFlash(env: PartEnv): Part {
       batch.begin()
       if (f.active.flash) {
         const c = flashCurve(s, f.tS)
-        blackbodyRgb(6000 + 8000 * c, col)
-        const core = 30 * c
-        const wide = 1.5 * Math.pow(c, 1.5)
-        const rc = R * (0.6 + 0.6 * (1 - c))
-        batch.push(px, py, pz + lift, 0, 0, 0, rc, col[0] * core, col[1] * core, col[2] * core, 1, 0)
-        batch.push(px, py, pz + lift, 0, 0, 0, 5 * R, col[0] * wide, col[1] * wide, col[2] * wide, 1, 0)
+        const T = p ? fireballTemperatureK(p, f.tS) : 6000
+        const r = p ? plumeState(p, f.tS).radiusH : s.flash.scaleM
+        const z = pz > 0 ? pz : 0.6 * r
+        blackbodyRadiance(T, 1, col)
+        // Without a fireball volume the core itself is drawn here.
+        if (!p) batch.push(px, py, z, 0, 0, 0, DISC_TO_SPRITE * r, col[0], col[1], col[2], c, 0)
+        batch.push(px, py, z, 0, 0, 0, AUREOLE_SIZE * r, col[0], col[1], col[2], AUREOLE_FRACTION * c, 0)
       }
       batch.end()
     },
