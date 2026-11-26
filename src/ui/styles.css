@@ -168,6 +168,12 @@
   color-scheme: dark;
 }
 
+.ui-root a.ui-link {
+  display: inline-block;
+  color: var(--ui-text);
+  text-decoration: none;
+}
+
 /* A select sizes to its longest option; long library names must not widen the panel. */
 .ui-row > select {
   flex: 0 1 auto;

@@ -20,6 +20,8 @@ export interface TopBarOptions {
   /** Returns the URL to copy when Share is pressed. */
   getShareUrl(): string
   onScreenshot(): void
+  /** Plain links at the end of the bar (methods page, donation). */
+  links?: { text: string; href: string; newTab?: boolean }[]
 }
 
 export interface TopBarApi {
@@ -67,7 +69,9 @@ export function createTopBar(container: HTMLElement, opts: TopBarOptions): TopBa
 
   root.append(
     h('div', { class: 'ui-field' }, h('label', { for: dateId, text: 'Impact date (UTC)' }), date, local),
-    quality, units, mute, flash, share, shot, status,
+    quality, units, mute, flash, share, shot,
+    ...(opts.links ?? []).map((l) => h('a', { class: 'ui-button ui-link', href: l.href, text: l.text, ...(l.newTab ? { target: '_blank', rel: 'noopener' } : {}) })),
+    status,
   )
 
   function render() {

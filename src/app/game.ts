@@ -473,6 +473,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
   const shareState = () => (target ? { scenario: buildScenario(target), epochMs } : null)
   const topbar = createTopBar(top, {
     initial: { epochMs, quality, units, muted, reducedFlash },
+    links: [{ text: 'Methods', href: `${import.meta.env.BASE_URL}methods.html`, newTab: true }],
     onEpochChange: (ms) => {
       epochMs = ms
       if (!active) globe.setDate(ms)
