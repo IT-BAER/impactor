@@ -5,6 +5,4 @@ dist/
 *.log
 .DS_Store
 public/data/**/*.done.json
-assets/models/sketchfab/*
-!assets/models/sketchfab/README.md
 assets/fx-src/
