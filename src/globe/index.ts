@@ -10,6 +10,7 @@ import { Group, Matrix4, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from
 import type { GeoPoint, GlobeApi, ImpactScar, OceanOverlay, QualityPreset } from '../contracts'
 import { AtmosphereRig, type AtmosphereQuality } from './atmosphere'
 import { cloudFades } from './cloudFade'
+import type { ExposureReadout } from './exposure'
 import { createCloudShell } from './cloudShell'
 import { GlobeControls, setLookAt } from './controls'
 import { DEG, ecefToGeodetic, enuBasis, geodeticToEcef } from './ellipsoid'
@@ -66,6 +67,10 @@ export interface GlobeDebugStats extends TileStats {
 /** GlobeApi plus diagnostics used by the harness. */
 export interface GlobeInstance extends GlobeApi {
   stats(): GlobeDebugStats
+  /** Private exposure knobs: compensation in EV and auto exposure on/off. */
+  setExposure(options: { compensationEv?: number; auto?: boolean }): void
+  /** Diagnostic GPU readback of the adapted exposure; stalls, never call per frame. */
+  readExposure(): ExposureReadout
 }
 
 export async function createGlobe(container: HTMLElement, options: GlobeOptions = {}): Promise<GlobeInstance> {
@@ -279,6 +284,11 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
       renderer.dispose()
       canvas.remove()
     },
+    setExposure({ compensationEv, auto }) {
+      if (compensationEv !== undefined) atmosphere.exposureCompensation = compensationEv
+      if (auto !== undefined) atmosphere.autoExposureEnabled = auto
+    },
+    readExposure: () => atmosphere.readExposure(),
     stats() {
       const g = ecefToGeodetic(camera.position.x, camera.position.y, camera.position.z)
       return { ...tiles.stats(), drawCalls: lastCalls, triangles: lastTriangles, quality, altitudeM: g.height, epochMs }

@@ -1,5 +1,4 @@
 import {
-  BlendFunction,
   Effect,
   EffectComposer,
   EffectPass,
@@ -25,7 +24,6 @@ import {
   RedFormat,
   RepeatWrapping,
   TextureLoader,
-  Uniform,
   UnsignedByteType,
   Vector3,
   type PerspectiveCamera,
@@ -51,28 +49,11 @@ import {
   type CloudsQualityPreset,
 } from '@takram/three-clouds'
 import { DataTextureLoader, parseUint8Array, STBN_TEXTURE_DEPTH, STBN_TEXTURE_HEIGHT, STBN_TEXTURE_WIDTH } from '@takram/three-geospatial'
+import { AutoExposurePass, ExposureEffect, type ExposureReadout } from './exposure'
+import type { ExposureParams } from './exposureMath'
 import type { SharedTileUniforms } from './tileMaterial'
 
 const ASSETS = `${import.meta.env.BASE_URL}globe/`
-
-/** Linear exposure before tone mapping; radiance is in Takram's relative-luminance units. */
-class ExposureEffect extends Effect {
-  constructor(exposure: number) {
-    super(
-      'ExposureEffect',
-      /* glsl */ `
-uniform float exposure;
-void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
-  outputColor = vec4(inputColor.rgb * exposure, inputColor.a);
-}`,
-      { blendFunction: BlendFunction.NORMAL, uniforms: new Map([['exposure', new Uniform(exposure)]]) },
-    )
-  }
-
-  set exposure(value: number) {
-    ;(this.uniforms.get('exposure') as Uniform<number>).value = value
-  }
-}
 
 /** White-noise stand-in for the STBN texture (the original asset is not redistributable here). */
 function createNoise3D(): Data3DTexture {
@@ -95,6 +76,33 @@ function createNoise3D(): Data3DTexture {
   return t
 }
 
+/**
+ * Takram reconstructs view Z from log depth via a perspective depth, which is 1 - near/z in float32:
+ * from orbit only a few ulps remain, so distance snaps in steps of ~15 % and points land in mid-air
+ * (concentric dark rings in the inscatter). Decode view Z straight from the log depth instead.
+ */
+function patchLogDepthViewZ(effect: Effect, onError: (message: string) => void): void {
+  const src = effect.getFragmentShader()
+  const a = 'depth = reverseLogDepth(depth, cameraNear, cameraFar);'
+  const b = 'getViewZ(depth),'
+  if (!src.includes(a) || !src.includes(b)) {
+    onError('aerial perspective: log depth patch did not apply (shader changed)')
+    return
+  }
+  const patched = src
+    .replace(
+      a,
+      `#if defined(USE_LOGDEPTHBUF) || defined(USE_LOGARITHMIC_DEPTH_BUFFER)
+  float logViewZ = 1.0 - exp2(depth * log2(cameraFar + 1.0));
+  #else
+  float logViewZ = getViewZ(depth);
+  #endif
+  ${a}`,
+    )
+    .replace(b, 'logViewZ,')
+  ;(effect as unknown as { setFragmentShader(s: string): void }).setFragmentShader(patched)
+}
+
 export interface AtmosphereQuality {
   clouds: CloudsQualityPreset | null
   cloudsResolutionScale: number
@@ -115,7 +123,9 @@ export class AtmosphereRig {
   private volumetricActive = true
   private readonly generator: PrecomputedTexturesGenerator
   private textures: PrecomputedTextures | null = null
+  /** Radiance is in Takram's relative-luminance units; 10 was the fixed exposure before auto exposure. */
   private readonly exposure = new ExposureEffect(10)
+  private readonly autoExposure = new AutoExposurePass(this.exposure)
   private readonly toneMapping = new ToneMappingEffect({ mode: ToneMappingMode.AGX })
   private readonly smaa = new SMAAEffect({ preset: SMAAPreset.MEDIUM })
   private passes: EffectPass[] = []
@@ -155,6 +165,7 @@ export class AtmosphereRig {
       inscatter: true,
       correctGeometricError: false,
     })
+    patchLogDepthViewZ(this.aerial, onError)
 
     this.composer = new EffectComposer(renderer, { frameBufferType: HalfFloatType, multisampling: 0 })
     this.composer.addPass(new RenderPass(scene, camera))
@@ -274,6 +285,7 @@ export class AtmosphereRig {
   }
 
   private rebuildPasses(): void {
+    this.composer.removePass(this.autoExposure)
     for (const p of this.passes) {
       this.composer.removePass(p)
       // EffectPass.dispose() would also dispose the effects, which are reused across rebuilds.
@@ -298,7 +310,36 @@ export class AtmosphereRig {
     tonePass.dithering = true
     this.passes = [atmospherePass, tonePass]
     if (this.quality.smaa) this.passes.push(new EffectPass(this.camera, this.smaa))
-    for (const p of this.passes) this.composer.addPass(p)
+    this.composer.addPass(atmospherePass)
+    // Meters the HDR result of the atmosphere pass (clouds included) before exposure and tone mapping.
+    this.composer.addPass(this.autoExposure)
+    for (const p of this.passes.slice(1)) this.composer.addPass(p)
+  }
+
+  /** Exposure compensation in EV on top of the auto (or fixed) exposure. */
+  get exposureCompensation(): number {
+    return this.exposure.compensationEv
+  }
+
+  set exposureCompensation(ev: number) {
+    this.exposure.compensationEv = ev
+  }
+
+  get autoExposureEnabled(): boolean {
+    return this.exposure.autoExposure
+  }
+
+  set autoExposureEnabled(on: boolean) {
+    this.exposure.autoExposure = on
+  }
+
+  get exposureParams(): ExposureParams {
+    return this.autoExposure.params
+  }
+
+  /** Diagnostic GPU readback; stalls the pipeline, so never per frame. */
+  readExposure(): ExposureReadout {
+    return this.autoExposure.read(this.renderer)
   }
 
   get hasVolumetricClouds(): boolean {

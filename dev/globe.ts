@@ -43,7 +43,11 @@ function toLocalInput(ms: number): string {
   return new Date(ms).toISOString().slice(0, 16)
 }
 
-let epochMs = Date.now()
+const params = new URLSearchParams(location.search)
+const num = (k: string): number | undefined => (params.has(k) && Number.isFinite(Number(params.get(k))) ? Number(params.get(k)) : undefined)
+// date: epoch ms or ISO string.
+const dateParam = params.get('date')
+let epochMs = dateParam ? (Number.isFinite(Number(dateParam)) ? Number(dateParam) : Date.parse(dateParam)) : Date.now()
 let lastPick: GeoPoint = { latDeg: 48.2082, lonDeg: 16.3738 }
 let pickText = 'click the globe to pick'
 
@@ -209,6 +213,15 @@ async function main(): Promise<void> {
     }
   })
   qualitySelect.addEventListener('change', () => (frames = 0))
+  // Camera from URL: lat, lon (deg), range (m from target), heading, pitch (deg); ae=0 fixes exposure, ec = compensation EV.
+  const lat = num('lat')
+  const lon = num('lon')
+  if (lat !== undefined && lon !== undefined) {
+    lastPick = { latDeg: lat, lonDeg: lon }
+    await globe.flyTo(lastPick, num('range') ?? 2e4, 0, { headingDeg: num('heading') ?? 0, pitchDeg: num('pitch') ?? -90 })
+  }
+  if (params.get('ae') === '0') globe.setExposure({ auto: false })
+  if (num('ec') !== undefined) globe.setExposure({ compensationEv: num('ec') })
   ;(window as unknown as { globe: GlobeInstance }).globe = globe
 }
 

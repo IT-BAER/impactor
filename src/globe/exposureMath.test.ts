@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest'
+import { adaptEv, DEFAULT_EXPOSURE, targetEv } from './exposureMath'
+
+const p = DEFAULT_EXPOSURE
+
+describe('targetEv', () => {
+  it('gives the reference exposure for the reference scene', () => {
+    expect(targetEv(p.refLog2, p)).toBeCloseTo(p.refEv)
+  })
+
+  it('ignores deviations inside the tolerance', () => {
+    expect(targetEv(p.refLog2 + p.toleranceEv * 0.9, p)).toBeCloseTo(p.refEv)
+    expect(targetEv(p.refLog2 - p.toleranceEv * 0.9, { ...p, maxEv: 99 })).toBeCloseTo(p.refEv)
+  })
+
+  it('darkens a brighter scene by strength x the excess over the tolerance', () => {
+    const full = { ...p, strength: 1, minEv: -99 }
+    expect(targetEv(p.refLog2 + p.toleranceEv + 2, full)).toBeCloseTo(p.refEv - 2)
+    const partial = { ...p, strength: 0.5, minEv: -99 }
+    expect(targetEv(p.refLog2 + p.toleranceEv + 2, partial)).toBeCloseTo(p.refEv - 1)
+  })
+
+  it('brightens a darker scene beyond the tolerance up to maxEv', () => {
+    expect(targetEv(p.refLog2 - p.toleranceEv - 1, { ...p, maxEv: 99 })).toBeCloseTo(p.refEv + p.strength)
+  })
+
+  it('clamps to the EV range', () => {
+    expect(targetEv(-40, p)).toBe(p.maxEv)
+    expect(targetEv(40, p)).toBe(p.minEv)
+  })
+})
+
+describe('adaptEv', () => {
+  it('does not move without time', () => {
+    expect(adaptEv(2, 5, 0, p)).toBe(2)
+  })
+
+  it('brightens and darkens with the slow constants', () => {
+    const up = adaptEv(0, 1, p.tauBrighten, p)
+    expect(up).toBeCloseTo(1 - Math.exp(-1))
+    const down = adaptEv(0, -0.5, p.tauDarken, p)
+    expect(down).toBeCloseTo(-0.5 * (1 - Math.exp(-1)))
+  })
+
+  it('darkens fast on a sudden bright flash', () => {
+    const flash = adaptEv(0, -6, 0.1, p)
+    const slow = adaptEv(0, -0.5, 0.1, p)
+    expect(flash).toBeLessThan(-6 * 0.5)
+    expect(slow / -0.5).toBeLessThan(0.2)
+  })
+
+  it('recovers from a flash with the slow brightening constant', () => {
+    const back = adaptEv(-6, 0, 0.1, p)
+    expect(back).toBeGreaterThan(-6)
+    expect(back).toBeLessThan(-6 + 6 * 0.1)
+  })
+
+  it('never overshoots on a long frame', () => {
+    expect(adaptEv(0, 4, 100, p)).toBeCloseTo(4)
+    expect(adaptEv(0, -4, 100, p)).toBeCloseTo(-4)
+  })
+})
