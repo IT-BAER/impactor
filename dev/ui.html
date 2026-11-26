@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Impactor UI harness</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #05070a; }
+      #app { position: fixed; inset: 0; display: grid; gap: 16px; padding: 16px;
+        grid-template-columns: 320px 1fr 380px; grid-template-rows: auto 1fr auto; }
+      #top { grid-column: 1 / -1; }
+      #left { grid-column: 1; grid-row: 2; overflow: auto; }
+      #right { grid-column: 3; grid-row: 2; overflow: auto; }
+      #bottom { grid-column: 1 / -1; grid-row: 3; }
+      #tools { grid-column: 2; grid-row: 2; align-self: start; justify-self: center; }
+    </style>
+  </head>
+  <body>
+    <div id="app" class="ui-root">
+      <div id="top"></div>
+      <div id="left"></div>
+      <div id="tools"></div>
+      <div id="right"></div>
+      <div id="bottom"></div>
+    </div>
+    <script type="module" src="./ui.ts"></script>
+  </body>
+</html>
