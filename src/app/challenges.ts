@@ -22,6 +22,8 @@ export interface Challenge {
   id: string
   name: string
   date?: string
+  /** Geological age for prehistoric events, e.g. "49 +- 3 ka". */
+  age?: string
   point: GeoPoint
   description: string
   scenario: {

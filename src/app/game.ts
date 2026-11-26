@@ -32,6 +32,9 @@ import { createObjectCard, libraryObjects, libraryPresets, matchesObject } from 
 import { createZoneRings } from './zoneRings'
 import { coastalProbes, coastRows, type CoastProbe } from './coasts'
 import { createCoastPanel } from './coastPanel'
+import { challengeScenario, libraryChallenges, type LibraryChallenge } from './challengeData'
+import { evaluateChallenge, loadProgress, recordPass } from './challenges'
+import { createChallengePanel } from './challengePanel'
 
 const CLICK_SLOP_PX = 5
 const CLICK_MAX_MS = 450
@@ -41,6 +44,8 @@ const RINGS_HIDDEN_UNTIL_S = 60
 /** Coast table size and refresh period (wall clock); each refresh costs one GPU readback per row. */
 const COAST_ROWS = 20
 const COAST_SAMPLE_S = 2
+/** A launch counts for the selected challenge when the target is this close to the event point. */
+const CHALLENGE_RADIUS_M = 100e3
 
 const DEFAULT_VALUES: ParameterValues = {
   diameterM: 60,
@@ -263,6 +268,38 @@ export async function startGame(app: HTMLElement): Promise<void> {
 
   const objectCard = createObjectCard(left)
 
+  // Challenges: the target, rock, water depth of the time and (for historic events) the date come from the challenge.
+  let challenge: LibraryChallenge | null = null
+  const challengeHere = (p: GeoPoint) => challenge !== null && distanceM(p, challenge.point) < CHALLENGE_RADIUS_M
+  const challengePanel = createChallengePanel(left, {
+    challenges: libraryChallenges,
+    progress: loadProgress(localStorage),
+    estimateMisses: (c) => !evaluateChallenge(c, physics.computeImpact(challengeScenario(c, c.scenario))).passed,
+    onSelect: (c) => {
+      challenge = c as LibraryChallenge | null
+      if (!challenge) return
+      values = { ...values, rock: challenge.scenario.target.rock }
+      params.setValues(values)
+      const t = Date.parse(challenge.epochUtc ?? '')
+      if (Number.isFinite(t)) {
+        epochMs = t
+        topbar.set({ epochMs })
+        if (!active) globe.setDate(t)
+      }
+      void setTarget(challenge.point)
+      void globe.flyTo(challenge.point, 1.5e6, 2)
+    },
+  })
+  const challengesBtn = el('button', 'ui-button', tools)
+  challengesBtn.type = 'button'
+  challengesBtn.textContent = 'Challenges'
+  challengesBtn.setAttribute('aria-pressed', 'false')
+  challengesBtn.addEventListener('click', () => {
+    const on = challengesBtn.getAttribute('aria-pressed') !== 'true'
+    challengesBtn.setAttribute('aria-pressed', String(on))
+    challengePanel.setVisible(on)
+  })
+
   let pickGen = 0
   const setTarget = async (point: GeoPoint) => {
     target = point
@@ -276,6 +313,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
     ])
     if (gen !== pickGen) return
     waterDepthM = elev !== null && elev < 0 ? -elev : 0
+    if (challenge && challengeHere(point)) waterDepthM = challenge.scenario.target.waterDepthM
     params.setWaterDepth(waterDepthM > 0 ? waterDepthM : null, units)
     const surface = elev === null ? 'surface height unknown' : elev < 0 ? `ocean, ${Math.round(-elev).toLocaleString('en')} m deep` : `land, ${Math.round(elev).toLocaleString('en')} m above sea level`
     const near = city ? `${formatKm(distanceM(point, city))} from ${city.name} (${city.countryCode})` : ''
@@ -332,6 +370,14 @@ export async function startGame(app: HTMLElement): Promise<void> {
     globe.sunDirection(sun)
     active = result
     activeEpochMs = epochMs
+    if (challenge && challengeHere(point)) {
+      const outcome = evaluateChallenge(challenge, result)
+      challengePanel.showOutcome(outcome)
+      if (outcome.passed) {
+        challengePanel.setProgress(recordPass(localStorage, challenge.id))
+        showStatus(`Challenge passed: ${challenge.name}.`)
+      }
+    }
     scarAdded = false
     visual = makeVisual(result, point)
     audio = createImpactAudio(ctx, result, (front, tS) => physics.frontRadiusM(result, front, tS))

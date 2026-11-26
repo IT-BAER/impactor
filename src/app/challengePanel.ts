@@ -25,6 +25,8 @@ export interface ChallengePanelOptions {
   challenges: Challenge[]
   progress: ChallengeProgress
   onSelect(challenge: Challenge | null): void
+  /** True when the published estimate does not meet the goals in this model. */
+  estimateMisses?(challenge: Challenge): boolean
 }
 
 export interface ChallengePanelApi {
@@ -49,7 +51,7 @@ export function createChallengePanel(container: HTMLElement, opts: ChallengePane
         const done = Boolean(progress.completed[c.id])
         const btn = h('button', { type: 'button', class: 'app-challenge-item', 'aria-pressed': String(selected?.id === c.id) },
           h('span', { class: 'app-challenge-name', text: c.name }),
-          h('span', { class: done ? 'app-challenge-done' : 'ui-muted', text: done ? 'Done' : c.date?.slice(0, 4) ?? '' }),
+          h('span', { class: done ? 'app-challenge-done' : 'ui-muted', text: done ? 'Done' : c.date?.slice(0, 4) ?? c.age?.replace('+-', '±') ?? '' }),
         )
         btn.addEventListener('click', () => {
           selected = selected?.id === c.id ? null : c
@@ -81,6 +83,7 @@ export function createChallengePanel(container: HTMLElement, opts: ChallengePane
     const hint = h('details', { class: 'app-challenge-hint' },
       h('summary', { text: 'Show the published estimate' }),
       h('p', { text: `${c.scenario.impactor.diameterM} m, ${c.scenario.impactor.densityKgM3} kg/m³, ${(c.scenario.entry.velocityMS / 1000).toFixed(1)} km/s, ${c.scenario.entry.angleDeg}° above the horizon, heading ${c.scenario.entry.azimuthDeg}°.` }),
+      opts.estimateMisses?.(c) ? h('p', { class: 'ui-muted', text: 'In this model these published values miss the goal: the scaling laws are approximate. A nearby combination passes.' }) : '',
       h('ul', { class: 'app-challenge-sources' }, ...c.sources.map((s) => {
         const href = s.doi ? `https://doi.org/${s.doi}` : s.url
         return h('li', {}, href ? h('a', { href, target: '_blank', rel: 'noopener', text: s.citation }) : s.citation)

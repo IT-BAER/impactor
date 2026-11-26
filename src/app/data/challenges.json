@@ -1,0 +1,214 @@
+{
+  "version": 1,
+  "challenges": [
+    {
+      "id": "chelyabinsk-2013",
+      "name": "Chelyabinsk airburst",
+      "date": "2013-02-15",
+      "epochUtc": "2013-02-15T03:20:32Z",
+      "point": { "latDeg": 54.8, "lonDeg": 61.1 },
+      "description": "A house-sized stony asteroid entered at a shallow angle over the southern Urals and exploded high in the air. The shock wave broke windows across Chelyabinsk Oblast; no crater formed.",
+      "scenario": {
+        "impactor": { "diameterM": 19.8, "densityKgM3": 3300 },
+        "entry": { "velocityMS": 19160, "angleDeg": 18.3, "azimuthDeg": 283.2 },
+        "target": { "rock": "sedimentary", "waterDepthM": 0 }
+      },
+      "goals": [
+        { "quantity": "airburstAltitudeM", "value": 29700, "tolerance": { "relative": 0.15 }, "note": "Peak radiation at 29.7 +- 0.7 km; energy was released in flares from 34 to 27 km (Popova et al. 2013). +-15 % spans 25.2-34.2 km." },
+        { "quantity": "energyMt", "value": 0.52, "tolerance": { "relative": 0.3 }, "note": "520 kt best fit to the glass-damage map; infrasound 570 +- 150 kt, satellite 590 +- 50 kt, CNEOS 441 kt. +-30 % spans 364-676 kt." }
+      ],
+      "sources": [
+        { "citation": "Popova O. P. et al. (2013) Chelyabinsk airburst, damage assessment, meteorite recovery, and characterization. Science 342:1069-1073", "doi": "10.1126/science.1242642", "supports": "diameter 19.8 +- 4.6 m, density 3.3 g/cm3, entry speed 19.16 km/s, entry angle 18.3 deg, entry azimuth from south 283.2 deg, peak brightness 29.7 km, final burst 27.0 km, energy 520/570/590 kt" },
+        { "citation": "NASA JPL CNEOS Fireball Data API, event 2013-02-15 03:20:26", "url": "https://ssd-api.jpl.nasa.gov/fireball.api?date-min=2013-02-15&date-max=2013-02-16&vel-comp=true", "supports": "point 54.8 N 61.1 E, impact energy 441 kt; velocity vector gives a travel azimuth of 279.9 deg, consistent with 283.2 deg" }
+      ],
+      "verified": { "scenario": false, "impactor": true, "entry": true, "target": false, "goals": true },
+      "unverified": ["target.rock: not from a source; has no effect on an airburst"],
+      "notes": "azimuthDeg is the direction of travel: Popova Table 1 gives the entry azimuth measured from south as 283.2 deg, i.e. a radiant at 103.2 deg from north and motion toward 283.2 deg (WNW). point is the CNEOS peak-brightness location (one decimal).",
+      "modelCheck": { "scenario": { "airburstAltitudeM": 30776, "energyMt": 0.588, "breakupAltitudeM": 52863, "regime": "airburst" }, "passes": true }
+    },
+    {
+      "id": "tunguska-1908",
+      "name": "Tunguska airburst",
+      "date": "1908-06-30",
+      "epochUtc": "1908-06-30T00:14:28Z",
+      "point": { "latDeg": 60.8858, "lonDeg": 101.8944 },
+      "description": "A stony body tens of metres across exploded several kilometres above the Siberian taiga and flattened a wide area of forest. No crater formed.",
+      "scenario": {
+        "impactor": { "diameterM": 58, "densityKgM3": 3500 },
+        "entry": { "velocityMS": 15000, "angleDeg": 45, "azimuthDeg": 295 },
+        "target": { "rock": "sedimentary", "waterDepthM": 0 }
+      },
+      "goals": [
+        { "quantity": "airburstAltitudeM", "value": 8500, "tolerance": { "relative": 0.35 }, "note": "Seismic estimate 8.5 km (Ben-Menahem 1975); forest-damage estimates 10.5 +- 3.5, 7.5 +- 2.5 and 6-10 km (compiled by Farinella et al. 2001). +-35 % spans 5.5-11.5 km." },
+        { "quantity": "energyMt", "value": 10, "tolerance": { "relative": 0.7 }, "note": "Consensus 10-15 Mt; hydrocode re-analysis 3-5 Mt (Boslough & Crawford 2008). +-70 % spans 3-17 Mt." }
+      ],
+      "sources": [
+        { "citation": "Boslough M. B. E., Crawford D. A. (2008) Low-altitude airbursts and the impact threat. Int. J. Impact Eng. 35:1441-1448", "doi": "10.1016/j.ijimpeng.2008.07.053", "supports": "Chyba et al. stony case: 15 km/s, radius 29 m, density 3.5 g/cm3, entry angle 45 deg, peak deposition ~9 km; yield ranges 3-5 Mt, 10-15 Mt consensus, 10-40 Mt" },
+        { "citation": "Chyba C. F., Thomas P. J., Zahnle K. J. (1993) The 1908 Tunguska explosion: atmospheric disruption of a stony asteroid. Nature 361:40-44", "doi": "10.1038/361040a0", "supports": "10-20 Mt (abstract); impactor parameters read via Boslough & Crawford 2008" },
+        { "citation": "Farinella P. et al. (2001) Probable asteroidal origin of the Tunguska Cosmic Body. A&A 377:1081-1097", "doi": "10.1051/0004-6361:20011054", "supports": "epicentre 60 53'09\" N 101 53'40\" E (Fast 1967), time 1908-06-30 00:14:28 UT, explosion heights 6-14 km, trajectory azimuth 115 deg (Fast; range 99-127 deg) measured from north, inclinations 15-20 deg from eyewitness and forest data" }
+      ],
+      "verified": { "scenario": false, "impactor": true, "entry": true, "target": false, "goals": true },
+      "unverified": ["target.rock: not from a source; no effect on an airburst"],
+      "notes": "azimuthDeg inferred: Fast's butterfly-axis azimuth 115 deg is the radiant direction (object came from ESE), so travel is 295 deg. angleDeg 45 is the Chyba model value; trajectory reconstructions give 15-20 deg. In the Collins model 45 deg bursts at ~3.7 km (too low) and 15-20 deg at 14-18 km (too high); 30 deg reproduces the observed altitude.",
+      "modelCheck": { "scenario": { "airburstAltitudeM": 3652, "energyMt": 9.61, "regime": "airburst" }, "passes": false },
+      "referenceSolution": { "impactor": { "diameterM": 58, "densityKgM3": 3500 }, "entry": { "velocityMS": 15000, "angleDeg": 30, "azimuthDeg": 295 }, "result": { "airburstAltitudeM": 8761, "energyMt": 9.61 } }
+    },
+    {
+      "id": "2008-tc3",
+      "name": "2008 TC3 over Sudan",
+      "date": "2008-10-07",
+      "epochUtc": "2008-10-07T02:45:45Z",
+      "point": { "latDeg": 20.8, "lonDeg": 32.2 },
+      "description": "The first asteroid found in space before it hit Earth: a car-sized, very porous body that exploded 37 km above the Nubian Desert. Students later picked up hundreds of its meteorites (Almahata Sitta).",
+      "scenario": {
+        "impactor": { "diameterM": 3.8, "densityKgM3": 1800 },
+        "entry": { "velocityMS": 12400, "angleDeg": 20, "azimuthDeg": 101.6 },
+        "target": { "rock": "sedimentary", "waterDepthM": 0 }
+      },
+      "goals": [
+        { "quantity": "airburstAltitudeM", "value": 37000, "tolerance": { "relative": 0.2 }, "note": "Main explosion at 37 km (Jenniskens et al. 2009; CNEOS); bright flares at 45 and 37.5 km, end at ~32.7 km. +-20 % spans 29.6-44.4 km." },
+        { "quantity": "energyMt", "value": 0.0012, "tolerance": { "relative": 0.5 }, "note": "About 1 kt, 'give or take a factor of two' (CNEOS); infrasound 1.1-2.1 kt; 35-65 t at 12.4 km/s is 0.64-1.2 kt. +-50 % spans 0.6-1.8 kt." }
+      ],
+      "sources": [
+        { "citation": "Jenniskens P. et al. (2009) The impact and recovery of asteroid 2008 TC3. Nature 458:485-488", "doi": "10.1038/nature07920", "supports": "explosion at 37 km altitude (abstract)" },
+        { "citation": "Jenniskens P., Shaddad M. H. (2010) The unusually frail asteroid 2008 TC3. Proc. IAU Symp. 263:227-230", "doi": "10.1017/S1743921310001808", "supports": "3-4 m size, initial mass 35,000-65,000 kg, 12.4 km/s, 20 deg entry, bulk density >= 1.8 +- 0.6 g/cm3, flares at 53, 45, 37.5 and 32.7 km, disruption at 0.1-0.2 MPa" },
+        { "citation": "NASA JPL CNEOS, Asteroid 2008 TC3 Strikes Earth: Predictions and Observations Agree", "url": "https://cneos.jpl.nasa.gov/news/2008tc3.html", "supports": "detonation 32.2 E 20.8 N at 37 km, 02:45:45 UT, 12.4 km/s, 20.0 deg, arriving from azimuth 281.6 deg, ~1 kt (factor two), infrasound 1.1-2.1 kt" },
+        { "citation": "Borovicka J., Charvat Z. (2009) Meteosat observation of the atmospheric entry of 2008 TC3 over Sudan and the associated dust cloud. A&A 507:1015-1022", "doi": "10.1051/0004-6361/200912639", "supports": "fragmentation onset ~53 km, flare heights (read via Jenniskens & Shaddad 2010)" }
+      ],
+      "verified": { "scenario": false, "impactor": false, "entry": true, "target": false, "goals": true },
+      "unverified": ["impactor.diameterM: derived, 50 t (mid of 35-65 t) at 1800 kg/m3 gives 3.76 m, inside the stated 3-4 m", "impactor.densityKgM3: 1800 is the stated lower bound (>= 1.8 +- 0.6 g/cm3); meteorites average 2.8", "target.rock: not from a source; no effect on an airburst"],
+      "notes": "azimuthDeg inferred: CNEOS says it arrived from azimuth 281.6 deg, so travel is 101.6 deg; the entry (31.4 E 20.9 N, 65.4 km) to detonation (32.2 E 20.8 N, 37 km) track confirms ~98 deg and ~19 deg. The CNEOS fireball-database velocity vector for this event does not match this track and was not used. Model limitation: with the Collins density-strength fit the porous best-estimate body breaks up at ~63 km and bursts at ~53 km; reaching 37 km needs a denser, stronger body.",
+      "modelCheck": { "scenario": { "airburstAltitudeM": 53090, "energyMt": 0.00095, "breakupAltitudeM": 63132, "regime": "airburst" }, "passes": false },
+      "referenceSolution": { "impactor": { "diameterM": 3.5, "densityKgM3": 3300 }, "entry": { "velocityMS": 12400, "angleDeg": 20, "azimuthDeg": 101.6 }, "result": { "airburstAltitudeM": 40650, "energyMt": 0.00136 } }
+    },
+    {
+      "id": "barringer",
+      "name": "Meteor Crater (Barringer)",
+      "age": "49 +- 3 ka",
+      "point": { "latDeg": 35.0281, "lonDeg": -111.0232 },
+      "description": "An iron asteroid about 40 m across broke up on entry and struck the Arizona plateau, leaving the best-preserved simple crater on Earth, 1.2 km wide and about 180 m deep.",
+      "scenario": {
+        "impactor": { "diameterM": 40, "densityKgM3": 7800 },
+        "entry": { "velocityMS": 18000, "angleDeg": 45, "azimuthDeg": 0 },
+        "target": { "rock": "sedimentary", "waterDepthM": 0 }
+      },
+      "goals": [
+        { "quantity": "finalCraterDiameterM", "value": 1200, "tolerance": { "relative": 0.1 }, "note": "1.2 km (Artemieva & Pierazzo 2011); Earth Impact Database lists 1.18 km. +-10 % spans 1.08-1.32 km." },
+        { "quantity": "regime", "value": "ground", "note": "The body (or its fragment swarm) reached the ground and made a crater." }
+      ],
+      "sources": [
+        { "citation": "Artemieva N., Pierazzo E. (2011) The Canyon Diablo impact event: 2. Projectile fate and target melting upon impact. MAPS 46:805-829", "doi": "10.1111/j.1945-5100.2011.01195.x", "supports": "simple crater 1.2 km wide, 170-200 m deep; average preatmospheric velocity 18 km/s; 40 m solid iron projectile (IAB); 45 deg most probable angle (Shoemaker 1962); quartz target" },
+        { "citation": "Melosh H. J., Collins G. S. (2005) Meteor Crater formed by low-velocity impact. Nature 434:157", "doi": "10.1038/434157a", "supports": "40 m iron, fragmentation from ~14 km, surface impact ~12 km/s (read via University of Arizona press release, EurekAlert 679397)" },
+        { "citation": "Earth Impact Database table as compiled by NASA ARES", "url": "https://ares.jsc.nasa.gov/interaction/eeab/pdfs/CCA/EarthImpactDatabase.pdf", "supports": "diameter 1.18 km, age 0.049 +- 0.003 Ma" },
+        { "citation": "USGS Geographic Names Information System, feature 7945 'Meteor Crater'", "url": "https://carto.nationalmap.gov/arcgis/rest/services/geonames/MapServer/5/query?where=gaz_name%3D%27Meteor+Crater%27&outFields=*&returnGeometry=true&outSR=4326&f=json", "supports": "point 35.02808 N, 111.02321 W" }
+      ],
+      "verified": { "scenario": false, "impactor": false, "entry": false, "target": false, "goals": true },
+      "unverified": ["impactor.densityKgM3: 7800 is a typical iron value, not from the sources (EIEP iron preset is 8000)", "entry.azimuthDeg: unknown, 0 is a placeholder", "target.rock: sedimentary inferred from the quartz (sandstone) target used by Artemieva & Pierazzo"],
+      "notes": "Collins et al. 2005 Table 6 runs a similar case (40 m iron, 8000 kg/m3, 20 km/s, 45 deg) and reports a 1.2 km crater.",
+      "modelCheck": { "scenario": { "finalCraterDiameterM": 1110, "transientCraterDiameterM": 888, "breakupAltitudeM": 16189, "regime": "ground" }, "passes": true }
+    },
+    {
+      "id": "kamil",
+      "name": "Kamil Crater",
+      "age": "< 5 ka",
+      "point": { "latDeg": 22.0183, "lonDeg": 26.0875 },
+      "description": "A small iron meteorite punched a 45 m rayed crater into the sandstone of the Egyptian desert, arriving nearly intact. Thousands of its fragments still lie around the rim.",
+      "scenario": {
+        "impactor": { "diameterM": 1.94, "densityKgM3": 7900 },
+        "entry": { "velocityMS": 18000, "angleDeg": 45, "azimuthDeg": 135 },
+        "target": { "rock": "sedimentary", "waterDepthM": 0 }
+      },
+      "goals": [
+        { "quantity": "finalCraterDiameterM", "value": 45, "tolerance": { "relative": 0.2 }, "note": "Average rim-crest diameter 45 m from a differential GPS survey (Folco et al. 2011). The survey is far more precise than the model; +-20 % (36-54 m) reflects the crater-scaling uncertainty." },
+        { "quantity": "regime", "value": "ground", "note": "The impactor landed nearly intact." }
+      ],
+      "sources": [
+        { "citation": "Folco L. et al. (2011) Kamil Crater (Egypt): Ground truth for small-scale meteorite impacts on Earth. Geology 39:179-182", "doi": "10.1130/G31624.1", "supports": "45 m rim-crest diameter, 22 01'06\" N 26 05'15\" E, < 5 ky old, Cretaceous sedimentary target, ataxite iron, 1.3 m iron = 9.1e3 kg at ~3.5 km/s with assumed 18 km/s entry and 45 deg, oblique 30-45 deg impact from the NW quadrant, pre-atmospheric mass ~20-40e3 kg" }
+      ],
+      "verified": { "scenario": false, "impactor": false, "entry": false, "target": true, "goals": true },
+      "unverified": ["impactor.diameterM: derived, 30 t (mid of 20-40 t pre-atmospheric) at 7900 kg/m3", "impactor.densityKgM3: derived from 1.3 m = 9.1e3 kg (7911 kg/m3)", "entry.velocityMS and angleDeg: the paper's assumed averages, not measured", "entry.azimuthDeg: inferred, impact from the NW quadrant means travel toward SE (135 deg)"],
+      "notes": "This EIEP model applies no ablation, so the input is the pre-atmospheric size. The best-estimate scenario lands just outside the goal (54.2 m vs 54.0 m limit).",
+      "modelCheck": { "scenario": { "finalCraterDiameterM": 54.2, "surfaceVelocityMS": 1966, "regime": "ground" }, "passes": false },
+      "referenceSolution": { "impactor": { "diameterM": 1.8, "densityKgM3": 7900 }, "entry": { "velocityMS": 18000, "angleDeg": 45, "azimuthDeg": 135 }, "result": { "finalCraterDiameterM": 47.4 } }
+    },
+    {
+      "id": "ries",
+      "name": "Nördlinger Ries",
+      "age": "15.1 +- 0.1 Ma",
+      "point": { "latDeg": 48.883, "lonDeg": 10.617 },
+      "description": "A stony asteroid about 1.5 km across struck southern Germany and left a 24 km complex crater. Melt thrown east-northeast fell as moldavite tektites in Bohemia.",
+      "scenario": {
+        "impactor": { "diameterM": 1500, "densityKgM3": 2500 },
+        "entry": { "velocityMS": 20000, "angleDeg": 30, "azimuthDeg": 67.5 },
+        "target": { "rock": "crystalline", "waterDepthM": 0 }
+      },
+      "goals": [
+        { "quantity": "finalCraterDiameterM", "value": 24000, "tolerance": { "relative": 0.15 }, "note": "D = 24 km (Stöffler et al. 2002; Earth Impact Database). Outer limits up to ~26 km are quoted elsewhere; +-15 % spans 20.4-27.6 km." }
+      ],
+      "sources": [
+        { "citation": "Stöffler D., Artemieva N. A., Pierazzo E. (2002) Modeling the Ries-Steinheim impact event and the formation of the moldavite strewn field. LPSC XXXIII abstract 1871", "url": "https://www.lpi.usra.edu/meetings/lpsc2002/pdf/1871.pdf", "supports": "Ries D = 24 km, ~15 Ma, WSW-ENE alignment of Steinheim, Ries and moldavite fan, ~620 m sediments over crystalline basement, projectile density 2.5 g/cm3, 1.5 km at 20 km/s and 30 deg, transient cavity ~12.2 km" },
+        { "citation": "Stöffler D., Artemieva N. A., Pierazzo E. (2002) same title, Meteoritics & Planetary Science 37:1893-1907", "doi": "10.1111/j.1945-5100.2002.tb01171.x", "supports": "moldavite strewn field 200-450 km ENE in a ~57 deg fan (abstract snippet only; full text not reached)" },
+        { "citation": "Earth Impact Database table as compiled by NASA ARES", "url": "https://ares.jsc.nasa.gov/interaction/eeab/pdfs/CCA/EarthImpactDatabase.pdf", "supports": "48.9 N 10.6 E, 24 km, 15.1 +- 0.1 Ma" },
+        { "citation": "Collins G. S., Melosh H. J., Marcus R. A. (2005) Earth Impact Effects Program. MAPS 40:817-840, Table 6", "doi": "10.1111/j.1945-5100.2005.tb00157.x", "supports": "Ries-like worked example: 1.75 km, 2700 kg/m3, 20 km/s, 45 deg, crystalline target, 23.7 km crater" },
+        { "citation": "Planetary Science Institute, Getting to the Ries Impact Structure", "url": "https://www.psi.edu/epo/resources/impact-craters/virtual-tours/ries/directions/", "supports": "48 53' N, 10 37' E" }
+      ],
+      "verified": { "scenario": false, "impactor": true, "entry": false, "target": false, "goals": true },
+      "unverified": ["entry.azimuthDeg: inferred, 67.5 deg (ENE) from the WSW-ENE crater and tektite alignment", "target.rock: crystalline chosen as in Collins et al. 2005; the real target is ~620 m of sediments over crystalline basement", "point: sources differ (10 34' E vs 10 37' E)"],
+      "notes": "Model limitation: Collins Eq. 27 turns the ~12-13 km transient crater of the hydrocode best fit into a ~18 km final crater, short of the observed 24 km. The Collins 2005 Ries-like worked example reproduces 24 km.",
+      "modelCheck": { "scenario": { "finalCraterDiameterM": 17834, "transientCraterDiameterM": 12737, "regime": "ground" }, "passes": false },
+      "referenceSolution": { "impactor": { "diameterM": 1750, "densityKgM3": 2700 }, "entry": { "velocityMS": 20000, "angleDeg": 45, "azimuthDeg": 67.5 }, "result": { "finalCraterDiameterM": 23963 } }
+    },
+    {
+      "id": "popigai",
+      "name": "Popigai",
+      "age": "35.7 +- 0.2 Ma",
+      "point": { "latDeg": 71.7, "lonDeg": 111.2 },
+      "description": "An ordinary-chondrite asteroid several kilometres across made a crater about 90 km wide in northern Siberia during the late Eocene.",
+      "scenario": {
+        "impactor": { "diameterM": 7000, "densityKgM3": 3300 },
+        "entry": { "velocityMS": 20000, "angleDeg": 45, "azimuthDeg": 0 },
+        "target": { "rock": "crystalline", "waterDepthM": 0 }
+      },
+      "goals": [
+        { "quantity": "finalCraterDiameterM", "value": 90000, "tolerance": { "relative": 0.15 }, "note": "90 km in the Earth Impact Database; ~100 km is also quoted. +-15 % spans 76.5-103.5 km." }
+      ],
+      "sources": [
+        { "citation": "Earth Impact Database table as compiled by NASA ARES", "url": "https://ares.jsc.nasa.gov/interaction/eeab/pdfs/CCA/EarthImpactDatabase.pdf", "supports": "71.7 N 111.2 E, 90 km, 35.7 +- 0.2 Ma" },
+        { "citation": "Tagle R., Claeys P. (2004) Comet or asteroid shower in the late Eocene? Science 305:492", "doi": "10.1126/science.1098481", "supports": "impactor was an L-chondrite asteroid (platinum-group elements)" },
+        { "citation": "Collins G. S. et al. (2020) A steeply-inclined trajectory for the Chicxulub impact. Nat. Commun. 11:1480", "doi": "10.1038/s41467-020-15269-x", "supports": "20 km/s is close to Earth's mean and median asteroid impact speed" },
+        { "citation": "Artemieva N., Pierazzo E. (2011) MAPS 46:805-829", "doi": "10.1111/j.1945-5100.2011.01195.x", "supports": "45 deg is the most probable impact angle (Shoemaker 1962)" }
+      ],
+      "verified": { "scenario": false, "impactor": false, "entry": false, "target": false, "goals": true },
+      "unverified": ["impactor.diameterM: 7 km sits in the 5-8 km range of secondary sources (not verified in primary literature) and reproduces 90 km with Collins scaling", "impactor.densityKgM3: typical ordinary-chondrite value, not from a source", "entry.velocityMS and angleDeg: generic most-probable values", "entry.azimuthDeg: unknown, 0 is a placeholder", "target.rock: crystalline (Anabar shield) not verified", "point: one-decimal coordinates only"],
+      "notes": "The impactor of Popigai is poorly constrained; only the crater size and the impactor type are observations.",
+      "modelCheck": { "scenario": { "finalCraterDiameterM": 87707, "transientCraterDiameterM": 52152, "regime": "ground" }, "passes": true }
+    },
+    {
+      "id": "chicxulub",
+      "name": "Chicxulub",
+      "age": "66 Ma",
+      "point": { "latDeg": 21.29, "lonDeg": -89.53 },
+      "description": "An asteroid more than 10 km across struck a shallow sea off Yucatán, made a crater about 200 km wide and triggered the mass extinction that ended the age of dinosaurs.",
+      "scenario": {
+        "impactor": { "diameterM": 17000, "densityKgM3": 2630 },
+        "entry": { "velocityMS": 12000, "angleDeg": 60, "azimuthDeg": 225 },
+        "target": { "rock": "crystalline", "waterDepthM": 650 }
+      },
+      "goals": [
+        { "quantity": "finalCraterDiameterM", "value": 180000, "tolerance": { "relative": 0.2 }, "note": "Published diameters range from 150 km (Earth Impact Database) to ~200 km (Gulick et al. 2019). +-20 % spans 144-216 km." },
+        { "quantity": "transientCraterDiameterM", "value": 90000, "tolerance": { "relative": 0.15 }, "note": "A ~40-50 km radius transient cavity, ~100 km wide in the reconstruction (Gulick et al. 2019). +-15 % spans 76.5-103.5 km." }
+      ],
+      "sources": [
+        { "citation": "Collins G. S. et al. (2020) A steeply-inclined trajectory for the Chicxulub impact. Nat. Commun. 11:1480", "doi": "10.1038/s41467-020-15269-x", "supports": "crater centre 21.29 N 89.53 W, 66 Ma, 45-60 deg impact from the northeast, 17 km impactor at 2630 kg/m3 and 12 km/s, ~3 km of sedimentary rock" },
+        { "citation": "Gulick S. P. S. et al. (2019) The first day of the Cenozoic. PNAS 116:19342-19351", "doi": "10.1073/pnas.1909479116", "supports": "~200 km diameter, ~40-50 km radius transient cavity, entirely marine site" },
+        { "citation": "Gulick S. P. S. et al. (2008) Importance of pre-impact crustal structure for the asymmetry of the Chicxulub impact crater. Nat. Geosci. 1:131-135", "doi": "10.1038/ngeo103", "supports": "average water depth ~650 m (read only in the author's 2008 UT Austin talk slides, https://www.esi.utexas.edu/files/054-pdf.pdf)" },
+        { "citation": "Earth Impact Database table as compiled by NASA ARES", "url": "https://ares.jsc.nasa.gov/interaction/eeab/pdfs/CCA/EarthImpactDatabase.pdf", "supports": "21.3 N 89.5 W, 150 km" }
+      ],
+      "verified": { "scenario": false, "impactor": true, "entry": true, "target": false, "goals": true },
+      "unverified": ["target.waterDepthM: 650 m average from a talk slide citing Gulick et al. 2008, paper not read; depth varied across the site", "target.rock: crystalline chosen as in Collins et al. 2005; the target was ~3 km of carbonates and evaporites over crystalline crust", "entry.azimuthDeg: inferred, impact from the northeast means travel toward 225 deg"],
+      "notes": "Collins et al. 2020 also ran 20 km/s cases; 12 km/s with 17 km at 60 deg is their depicted scenario. The Collins model gives a 146 km final crater for it, inside the wide goal band. A water layer of 650 m slows a 17 km body by only ~2 %.",
+      "modelCheck": { "scenario": { "finalCraterDiameterM": 145764, "transientCraterDiameterM": 81754, "regime": "ground" }, "passes": true },
+      "referenceSolution": { "impactor": { "diameterM": 20000, "densityKgM3": 2630 }, "entry": { "velocityMS": 12000, "angleDeg": 60, "azimuthDeg": 225 }, "result": { "finalCraterDiameterM": 168490, "transientCraterDiameterM": 92938 } }
+    }
+  ]
+}
