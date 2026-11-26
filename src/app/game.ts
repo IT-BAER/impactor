@@ -31,6 +31,7 @@ import { throwInput } from './throwSetup'
 import { createObjectCard, libraryObjects, libraryPresets, matchesObject } from './library'
 import { createZoneRings } from './zoneRings'
 import { coastalProbes, coastRows, type CoastProbe } from './coasts'
+import { startFlood, type FloodRun } from './flood'
 import { createCoastPanel } from './coastPanel'
 import { challengeScenario, libraryChallenges, type LibraryChallenge } from './challengeData'
 import { evaluateChallenge, loadProgress, recordPass } from './challenges'
@@ -133,9 +134,13 @@ export async function startGame(app: HTMLElement): Promise<void> {
   let visual: ImpactVisual | null = null
   let scarAdded = false
   let tsunami: TsunamiRun | null = null
+  let flood: FloodRun | null = null
+  let floodLine = ''
+  let floodShown = 0
   let coastProbes: CoastProbe[] = []
   let coastCellKm = 0
   let coastTimer = 0
+  let coastReading = false
   let audioCtx: AudioContext | null = null
   let audio: ImpactAudio | null = null
   let waveMode: 'eta' | 'max' = 'eta'
@@ -324,6 +329,10 @@ export async function startGame(app: HTMLElement): Promise<void> {
   const stopVisual = () => {
     visual?.dispose()
     visual = null
+    flood?.dispose()
+    flood = null
+    floodLine = ''
+    floodShown = 0
     tsunami?.dispose()
     tsunami = null
     coastProbes = []
@@ -395,6 +404,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
           const cities = await places.citiesWithin(src.center, Math.min(2.0e7, halfWidthM * 1.5), 4000).catch(() => [])
           if (gen !== launchGen) return
           coastProbes = coastalProbes(g, cities, COAST_ROWS)
+          flood = startFlood(globe, run, elevation, coastalProbes(g, cities, 200))
           coastCellKm = ((g.northDeg - g.southDeg) / g.height) * 111.195
           coastTimer = COAST_SAMPLE_S
         })
@@ -558,11 +568,33 @@ export async function startGame(app: HTMLElement): Promise<void> {
     if (visual && active) {
       visual.update(clock.tS, step)
       tsunami?.update(clock.tS)
+      if (flood) {
+        flood.update()
+        const st = flood.status
+        const r = st.running
+        let line = r ? `Flooding: coast ${r.index} of ${r.total} (${r.label}, ${r.percent} %)` : ''
+        if (st.done.length > floodShown) {
+          floodShown = st.done.length
+          const d = st.done[st.done.length - 1]!
+          line = `Flooded near ${d.job.label}: ${(d.result.floodedAreaM2 / 1e6).toFixed(0)} km², up to ${d.result.maxDepthM.toFixed(1)} m deep (low confidence)`
+        }
+        if (line && line !== floodLine) showStatus(line, 8000)
+        floodLine = line || floodLine
+      }
       coastTimer += dtS
-      if (tsunami && coastProbes.length && coastTimer >= COAST_SAMPLE_S) {
+      if (tsunami && coastProbes.length && coastTimer >= COAST_SAMPLE_S && !coastReading) {
         coastTimer = 0
+        coastReading = true
         const run = tsunami
-        coasts.setRows(coastRows(coastProbes, (p) => run.sample(p.cellPoint)), coastCellKm)
+        const probes = coastProbes
+        run
+          .sampleAsync(probes.map((p) => p.cellPoint))
+          .then((s) => {
+            // Drop results for a run or probe set that was replaced while the readback was in flight.
+            if (tsunami === run && coastProbes === probes) coasts.setRows(coastRows(probes, (p) => s[probes.indexOf(p)]!), coastCellKm)
+          })
+          .catch((e: Error) => console.warn('coasts: readback failed:', e.message))
+          .finally(() => (coastReading = false))
       }
       if (audio) {
         const cam = globe.camera.position
@@ -606,7 +638,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
   const dev = import.meta.env.DEV ? new URLSearchParams(location.search) : null
   if (import.meta.env.DEV) {
     Object.assign(window, {
-      __impactor: { globe, clock, physics, launch, get current() { return current }, get active() { return active }, get target() { return target } },
+      __impactor: { globe, clock, physics, launch, get current() { return current }, get active() { return active }, get target() { return target }, get flood() { return flood } },
     })
   }
 

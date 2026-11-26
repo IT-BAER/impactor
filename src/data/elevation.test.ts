@@ -11,6 +11,8 @@ const globalBase = { cellDeg: 1, width: 360, height: 180, westDeg: -180, northDe
 const coastBase = { cellDeg: 0.1, width: 3600, height: 1800, westDeg: -180, northDeg: 90 }
 const COAST_TY = 8
 const COAST_TX = 36
+// Southern coastal tile at 50..45 S, 0..5 E (global grid negative there), elev = -100, one no-data cell.
+const SOUTH_TY = 27
 
 function build() {
   const files = new Map<string, Uint8Array>()
@@ -33,7 +35,7 @@ function build() {
     }
   }
   const coast: TiledGridInfo = {
-    ...global, id: 'coast', ...coastBase, tileWidth: 50, tileHeight: 50, path: 'elev/c/{ty}_{tx}.bin.gz', tiles: [`${COAST_TY}_${COAST_TX}`],
+    ...global, id: 'coast', ...coastBase, tileWidth: 50, tileHeight: 50, path: 'elev/c/{ty}_{tx}.bin.gz', tiles: [`${COAST_TY}_${COAST_TX}`, `${SOUTH_TY}_${COAST_TX}`],
   }
   const v = new Int16Array(50 * 50)
   for (let r = 0; r < 50; r++) {
@@ -41,6 +43,9 @@ function build() {
   }
   v[10 * 50 + 10] = INT16_NO_DATA
   files.set(`elev/c/${COAST_TY}_${COAST_TX}.bin.gz`, gridTileFile(coastBase, 0.1, 50, 50, COAST_TY, COAST_TX, new Uint16Array(v.buffer), GridEncoding.Int16, 1, 0))
+  const south = new Int16Array(50 * 50).fill(-100)
+  south[20 * 50 + 30] = INT16_NO_DATA
+  files.set(`elev/c/${SOUTH_TY}_${COAST_TX}.bin.gz`, gridTileFile(coastBase, 0.1, 50, 50, SOUTH_TY, COAST_TX, new Uint16Array(south.buffer), GridEncoding.Int16, 1, 0))
   files.set('manifest.json', new TextEncoder().encode(JSON.stringify(testManifest({ global, coast }))))
   return createElevationService(memoryFetchFile(files))
 }
@@ -82,5 +87,32 @@ describe('elevation service', () => {
     expect([g.width, g.height, g.westDeg, g.southDeg, g.eastDeg, g.northDeg]).toEqual([360, 180, -180, -90, 180, 90])
     expect(g.data[0]).toBe(Math.round(10 * 89.5 + 2 * -179.5))
     expect(g.data[179 * 360 + 359]).toBe(Math.round(10 * -89.5 + 2 * 179.5))
+  })
+
+  it('coastGrid copies the 30" cells and fills no-data and missing tiles from the global grid', async () => {
+    const s = build()
+    // 0.5 W..1.5 E, 48.5..49.5 N at 0.1 deg: west 5 columns outside the coastal tile.
+    const g = await s.coastGrid({ westDeg: -0.5, southDeg: 48.5, eastDeg: 1.5, northDeg: 49.5 }, 0.1)
+    expect([g.width, g.height, g.westDeg, g.southDeg, g.eastDeg, g.northDeg]).toEqual([20, 10, -0.5, 48.5, 1.5, 49.5])
+    const at = (r: number, c: number) => g.data[r * g.width + c]!
+    // Row 0 centre 49.45 N: coastal tile value; column 0 centre 0.45 W: global bilinear.
+    expect(at(0, 10)).toBeCloseTo(Math.round(100 + 20 * 49.45), 6)
+    expect(at(0, 0)).toBeCloseTo(10 * 49.45 + 2 * -0.45, 4)
+    // No-data cell at 48.95 N, 1.05 E: global value is land (> 0) so at least the band top (200 m).
+    expect(at(5, 15)).toBeCloseTo(Math.max(201, 10 * 48.95 + 2 * 1.05), 3)
+  })
+
+  it('coastGrid fills no-data cells over a negative global value as deep water', async () => {
+    const s = build()
+    // Tile row 20, col 30 is centred at 47.05 S, 3.05 E; global there is 10 * -47.05 + 2 * 3.05 = -464.4.
+    const g = await s.coastGrid({ westDeg: 3.0, southDeg: -47.1, eastDeg: 3.1, northDeg: -47.0 }, 0.1)
+    expect([g.width, g.height]).toEqual([1, 1])
+    expect(g.data[0]).toBeCloseTo(-501, 6)
+    const h = await s.coastGrid({ westDeg: 3.1, southDeg: -47.1, eastDeg: 3.2, northDeg: -47.0 }, 0.1)
+    expect(h.data[0]).toBe(-100)
+  })
+
+  it('coastGrid rejects invalid bounds', async () => {
+    await expect(build().coastGrid({ westDeg: 1, southDeg: 0, eastDeg: 0, northDeg: 1 })).rejects.toThrow(RangeError)
   })
 })

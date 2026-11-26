@@ -21,6 +21,7 @@ import {
 } from '@takram/three-atmosphere'
 import { common, definitions, runtime } from '@takram/three-atmosphere/shaders/bruneton'
 import { resolveIncludes } from '@takram/three-geospatial'
+import type { FloodOverlay } from '../contracts'
 import { MAX_SCARS, RIM_FALLOFF_LIMIT } from './scar'
 
 /** Uniform objects shared by every tile material (one instance, referenced by all). */
@@ -44,7 +45,41 @@ export function createSharedTileUniforms(atmosphere = AtmosphereParameters.DEFAU
     uOceanEta: new Uniform<Texture | null>(null),
     uOceanMax: new Uniform<Texture | null>(null),
     uOceanBounds: new Uniform(new Vector4()),
+    // Flood overlay: byte atlas of log depth (0 = dry), per box bounds in degrees and slot in atlas texels.
+    uFloodCount: new Uniform(0),
+    uFloodAtlas: new Uniform<Texture | null>(null),
+    uFloodBounds: new Uniform(Array.from({ length: MAX_FLOOD_OVERLAYS }, () => new Vector4())),
+    uFloodSlot: new Uniform(Array.from({ length: MAX_FLOOD_OVERLAYS }, () => new Vector4())),
   }
+}
+
+export const MAX_FLOOD_OVERLAYS = 12
+/** Atlas byte b > 0 encodes depth FLOOD_MIN_M * (FLOOD_MAX_M / FLOOD_MIN_M) ^ ((b - 1) / 254). */
+export const FLOOD_MIN_M = 0.1
+export const FLOOD_MAX_M = 20
+const FLOOD_SLOT = 256
+const FLOOD_ATLAS_COLS = 4
+
+/** Packs flood grids into slots of a byte atlas (row 0 = north at the slot's first texel row). */
+export function packFloodAtlas(overlays: readonly FloodOverlay[]): { data: Uint8Array; width: number; height: number; slots: [number, number, number, number][] } {
+  if (overlays.length > MAX_FLOOD_OVERLAYS) throw new RangeError(`at most ${MAX_FLOOD_OVERLAYS} flood overlays`)
+  const width = FLOOD_SLOT * FLOOD_ATLAS_COLS
+  const height = FLOOD_SLOT * Math.max(1, Math.ceil(overlays.length / FLOOD_ATLAS_COLS))
+  const data = new Uint8Array(width * height)
+  const scale = 254 / Math.log(FLOOD_MAX_M / FLOOD_MIN_M)
+  const slots = overlays.map(({ depth: g }, k): [number, number, number, number] => {
+    if (g.width > FLOOD_SLOT || g.height > FLOOD_SLOT || g.data.length !== g.width * g.height) throw new RangeError('flood overlay grid must be at most 256 x 256')
+    const x0 = (k % FLOOD_ATLAS_COLS) * FLOOD_SLOT
+    const y0 = Math.floor(k / FLOOD_ATLAS_COLS) * FLOOD_SLOT
+    for (let j = 0; j < g.height; j++) {
+      for (let i = 0; i < g.width; i++) {
+        const d = g.data[j * g.width + i]!
+        if (d >= FLOOD_MIN_M) data[(y0 + j) * width + x0 + i] = 1 + Math.round(Math.min(254, Math.log(d / FLOOD_MIN_M) * scale))
+      }
+    }
+    return [x0, y0, g.width, g.height]
+  })
+  return { data, width, height, slots }
 }
 
 /** Bruneton atmosphere uniforms and functions for fragment shaders that use the shared uniforms. */
@@ -204,6 +239,27 @@ vec2 oceanUv(float latDeg, float lonDeg) {
   return (u > 1.0 || v < 0.0 || v > 1.0) ? vec2(-1.0) : vec2(u, v);
 }
 
+uniform int uFloodCount;
+uniform sampler2D uFloodAtlas;
+uniform vec4 uFloodBounds[MAX_FLOODS];
+uniform vec4 uFloodSlot[MAX_FLOODS];
+
+// Encoded flood byte (0..1, 0 = dry) at a point; max over overlapping boxes. Slots are clamped to avoid atlas bleed.
+float floodAt(float latDeg, float lonDeg) {
+  float v = 0.0;
+  vec2 size = vec2(textureSize(uFloodAtlas, 0));
+  for (int i = 0; i < MAX_FLOODS; ++i) {
+    if (i >= uFloodCount) break;
+    vec4 b = uFloodBounds[i];
+    vec2 uv = vec2((lonDeg - b.x) / (b.z - b.x), (b.w - latDeg) / (b.w - b.y));
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) continue;
+    vec4 s = uFloodSlot[i];
+    vec2 px = clamp(s.xy + uv * s.zw, s.xy + 0.5, s.xy + s.zw - 0.5);
+    v = max(v, texture(uFloodAtlas, px / size).r);
+  }
+  return v;
+}
+
 vec3 oceanMaxRamp(float t) {
   vec3 c = mix(vec3(0.10, 0.17, 0.30), vec3(0.38, 0.52, 0.70), smoothstep(0.0, 0.6, t));
   return mix(c, vec3(0.95, 0.97, 1.0), smoothstep(0.6, 1.0, t));
@@ -361,6 +417,19 @@ void main() {
     }
   }
 
+  // Flood overlay: muted blue, darker with depth; matte (no glint), dim at night.
+  if (uFloodCount > 0) {
+    float fv = floodAt(degrees(lat), degrees(uBounds.x + vUv.x * (uBounds.z - uBounds.x)));
+    float fa = smoothstep(0.5 / 255.0, 2.0 / 255.0, fv);
+    if (fa > 0.0) {
+      float ft = clamp((fv * 255.0 - 1.0) / 254.0, 0.0, 1.0);
+      vec3 fc = srgbToLinear(mix(vec3(0.32, 0.48, 0.70), vec3(0.10, 0.20, 0.38), ft));
+      float fAlpha = fa * mix(0.75, 0.9, ft);
+      albedo = mix(albedo, fc, fAlpha);
+      oceanNight += fc * fAlpha;
+    }
+  }
+
   vec3 N = normalize(mix(normalize(vNormalW), up, water) + oceanTilt);
   vec3 V = normalize(transpose(mat3(viewMatrix)) * (-vViewPos));
   vec3 posKm = posW * METER_TO_LENGTH_UNIT + altitudeCorrection * METER_TO_LENGTH_UNIT;
@@ -415,6 +484,7 @@ export function createTileMaterial(shared: SharedTileUniforms): ShaderMaterial &
     defines: {
       ...brunetonDefines(),
       MAX_SCARS: String(MAX_SCARS),
+      MAX_FLOODS: String(MAX_FLOOD_OVERLAYS),
       RIM_LIMIT: RIM_FALLOFF_LIMIT.toFixed(1),
     },
     toneMapped: false,

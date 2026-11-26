@@ -47,7 +47,15 @@ export interface GlobeApi {
   captureFrame(): Promise<Blob>
   /** Tsunami drawn on the ocean surface from the wave solver textures; null removes it. */
   setOceanOverlay(overlay: OceanOverlay | null): void
+  /** Max flood depth on land, one entry per coast box (at most MAX_FLOOD_OVERLAYS); an empty list removes it. */
+  setFloodOverlays(overlays: readonly FloodOverlay[]): void
   dispose(): void
+}
+
+/** Flooded land of one coast box; packed into an atlas once per call, so per-frame cost is a few bound checks. */
+export interface FloodOverlay {
+  /** Max water depth (m) per cell, 0 = dry; at most 256 x 256 cells, must not cross the antimeridian. */
+  depth: { width: number; height: number; westDeg: number; southDeg: number; eastDeg: number; northDeg: number; data: Float32Array }
 }
 
 /** Called every frame with the solver's current texture; must be cheap. */

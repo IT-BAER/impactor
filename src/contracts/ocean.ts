@@ -52,6 +52,11 @@ export interface WaveSolverFactory {
 export interface FloodJob {
   id: string
   bounds: { westDeg: number; southDeg: number; eastDeg: number; northDeg: number }
+  /** Largest city in the box, for display. */
+  label: string
+  countryCode: string
+  /** Sum of the city populations in the box (not people in flooded cells). */
+  population: number
 }
 
 export interface FloodResult {
@@ -59,4 +64,10 @@ export interface FloodResult {
   /** Max water depth over land per cell of a fine grid; 0 = dry. */
   depth: GeoGrid
   floodedAreaM2: number
+  /** Largest max depth over land (m). */
+  maxDepthM: number
+  /** Largest sea level imposed at the box boundary (m). */
+  peakForcingM: number
+  /** Nested non-dispersive model on 30" data without buildings or defences: always low. */
+  confidence: 'low'
 }

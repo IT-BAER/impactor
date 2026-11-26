@@ -6,8 +6,8 @@ import {
   AtmosphereParameters,
 } from '@takram/three-atmosphere'
 import { Ellipsoid } from '@takram/three-geospatial'
-import { Group, Matrix4, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three'
-import type { GeoPoint, GlobeApi, ImpactScar, OceanOverlay, QualityPreset } from '../contracts'
+import { DataTexture, Group, LinearFilter, Matrix4, PerspectiveCamera, RedFormat, Scene, UnsignedByteType, Vector3, WebGLRenderer } from 'three'
+import type { FloodOverlay, GeoPoint, GlobeApi, ImpactScar, OceanOverlay, QualityPreset } from '../contracts'
 import { AtmosphereRig, type AtmosphereQuality } from './atmosphere'
 import { cloudFades } from './cloudFade'
 import type { ExposureReadout } from './exposure'
@@ -16,7 +16,7 @@ import { GlobeControls, setLookAt } from './controls'
 import { DEG, ecefToGeodetic, enuBasis, geodeticToEcef } from './ellipsoid'
 import { pickSurface, screenRay } from './picking'
 import { MAX_SCARS } from './scar'
-import { createSharedTileUniforms } from './tileMaterial'
+import { createSharedTileUniforms, packFloodAtlas } from './tileMaterial'
 import { TileManager, type TileQualitySettings, type TileStats } from './tileManager'
 
 export { globeAttributions } from './sources'
@@ -100,6 +100,7 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
   const scene = new Scene()
   const camera = new PerspectiveCamera(45, 1, 1, 1e9)
   const shared = createSharedTileUniforms()
+  let floodAtlas: DataTexture | null = null
   const tiles = new TileManager(renderer, shared, reportError)
   scene.add(tiles.group)
   const effectsRoot = new Group()
@@ -272,8 +273,28 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
       // Solver packing: eta in r of etaTexture, running max in g of maxEtaTexture.
       shared.uOceanMode.value = overlay.mode === 'max' ? 2 : 1
     },
+    setFloodOverlays(overlays: readonly FloodOverlay[]) {
+      floodAtlas?.dispose()
+      floodAtlas = null
+      shared.uFloodCount.value = 0
+      shared.uFloodAtlas.value = null
+      if (!overlays.length) return
+      const atlas = packFloodAtlas(overlays)
+      floodAtlas = new DataTexture(atlas.data, atlas.width, atlas.height, RedFormat, UnsignedByteType)
+      floodAtlas.minFilter = LinearFilter
+      floodAtlas.magFilter = LinearFilter
+      floodAtlas.unpackAlignment = 1
+      floodAtlas.needsUpdate = true
+      overlays.forEach(({ depth: d }, k) => {
+        shared.uFloodBounds.value[k]!.set(d.westDeg, d.southDeg, d.eastDeg, d.northDeg)
+        shared.uFloodSlot.value[k]!.set(...atlas.slots[k]!)
+      })
+      shared.uFloodAtlas.value = floodAtlas
+      shared.uFloodCount.value = overlays.length
+    },
     dispose() {
       disposed = true
+      floodAtlas?.dispose()
       cancelAnimationFrame(raf)
       observer.disconnect()
       controls.dispose()

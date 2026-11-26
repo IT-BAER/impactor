@@ -197,3 +197,26 @@ void main() {
   outColor = vec4(m, n, 0.0, 0.0);
 }
 `
+
+// Probe gather: texel x of uProbes holds four linear cell indices (-1 = none); writes their eta to the target row.
+export const gatherFragment = /* glsl */ `
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+uniform sampler2D uCell;
+uniform sampler2D uProbes;
+uniform int uW;
+out vec4 outColor;
+float probeEta(float k) {
+  float result = 0.0;
+  if (k >= 0.0) {
+    int ki = int(k + 0.5);
+    result = texelFetch(uCell, ivec2(ki % uW, ki / uW), 0).r;
+  }
+  return result;
+}
+void main() {
+  vec4 k = texelFetch(uProbes, ivec2(int(gl_FragCoord.x), 0), 0);
+  outColor = vec4(probeEta(k.x), probeEta(k.y), probeEta(k.z), probeEta(k.w));
+}
+`

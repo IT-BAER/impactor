@@ -13,8 +13,12 @@ export interface TsunamiRun {
   readonly simTimeS: number
   /** Solver grid (elevation, negative = sea). */
   readonly grid: GeoGrid
+  /** Current GPU simulation; replaced when the clock goes back. */
+  readonly sim: GpuWaveSimulation
   /** One GPU readback per call; keep the call rate low. */
   sample(point: GeoPoint): { etaM: number; maxEtaM: number; arrivalS: number | null }
+  /** Asynchronous readbacks; use this from the frame loop. */
+  sampleAsync(points: readonly GeoPoint[]): Promise<{ etaM: number; maxEtaM: number; arrivalS: number | null }[]>
   /** Advance the wave towards the clock; restarts from 0 when the clock moves back. */
   update(tS: number): void
   setMode(mode: 'eta' | 'max'): void
@@ -43,7 +47,11 @@ export async function startTsunami(globe: GlobeApi, source: TsunamiSource, globa
       return sim.timeS
     },
     grid,
+    get sim() {
+      return sim
+    },
     sample: (point) => sim.sample(point),
+    sampleAsync: (points) => sim.sampleAsync(points),
     update(tS) {
       if (tS < 0) {
         globe.setOceanOverlay(null)

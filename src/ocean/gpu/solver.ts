@@ -19,7 +19,10 @@ import type { GeoGrid, WaveSimulation, WaveSolverFactory } from '../../contracts
 import { EARTH_RADIUS_M, GRAVITY_M_S2 } from '../constants'
 import { createCpuWaveSolverFactory } from '../cpu/solver'
 import { cellIndexOf, prepareSolver, type SolverConfig, type SolverSetup } from '../grid'
-import { copyFragment, massFragment, momentumFragment, vertexShader } from './shaders'
+import { copyFragment, gatherFragment, massFragment, momentumFragment, vertexShader } from './shaders'
+
+/** Gathered steps kept on the GPU between drains; a full history is drained inside advanceTo. */
+const PROBE_ROWS = 64
 
 export interface GpuWaveSimulation extends WaveSimulation {
   readonly dtS: number
@@ -32,6 +35,15 @@ export interface GpuWaveSimulation extends WaveSimulation {
   readonly etaTexture: Texture
   /** Same packed texture as etaTexture; max eta is in the g channel. */
   readonly maxEtaTexture: Texture
+  /** Cells whose eta is gathered on the GPU after every step; replaces earlier probes and clears the history. */
+  setProbes(points: readonly GeoPoint[]): void
+  /**
+   * Eta at the probes for gathered steps whose asynchronous readback (PBO + fence) has completed, in step order:
+   * etaM[step * probes + p]; 0 outside the grid. Rows arrive a frame or two after their step.
+   */
+  drainProbes(): { timesS: Float64Array; etaM: Float32Array }
+  /** Like sample() for several points, with asynchronous readbacks (PBO + fence) so the frame never stalls. */
+  sampleAsync(points: readonly GeoPoint[]): Promise<{ etaM: number; maxEtaM: number; arrivalS: number | null }[]>
 }
 
 export function isGpuWaveSimulation(sim: WaveSimulation): sim is GpuWaveSimulation {
@@ -90,6 +102,16 @@ class GpuSimulation implements GpuWaveSimulation {
   private readonly camera = new OrthographicCamera()
   private readonly mesh: Mesh
   private disposed = false
+  private probeCount = 0
+  private probeTex: DataTexture | null = null
+  private history: WebGLRenderTarget | null = null
+  private gather: RawShaderMaterial | null = null
+  private historyRow = 0
+  private historyTimes: number[] = []
+  private drainedTimes: number[] = []
+  private drained: Float32Array[] = []
+  /** Readbacks in flight, oldest first; data stays null until the GPU fence signals. */
+  private pending: { times: number[]; texW: number; data: Float32Array | null }[] = []
 
   constructor(
     private readonly renderer: WebGLRenderer,
@@ -191,6 +213,7 @@ class GpuSimulation implements GpuWaveSimulation {
         this.step(h)
         this.timeS = h === this.dtS ? this.timeS + h : timeS
         this.stepCount++
+        if (this.gather) this.gatherRow()
       }
     })
   }
@@ -220,8 +243,69 @@ class GpuSimulation implements GpuWaveSimulation {
     return { etaM: px[0]!, maxEtaM: px[1]!, arrivalS: px[2]! < 0 ? null : px[2]! }
   }
 
+  sampleAsync(points: readonly GeoPoint[]): Promise<{ etaM: number; maxEtaM: number; arrivalS: number | null }[]> {
+    this.checkAlive()
+    const w = this.s.width
+    const target = this.cell[this.cur]
+    return Promise.all(
+      points.map(async (point) => {
+        const k = cellIndexOf(this.grid, point)
+        if (k < 0) return { etaM: Number.NaN, maxEtaM: Number.NaN, arrivalS: null }
+        const px = (await this.renderer.readRenderTargetPixelsAsync(target, k % w, Math.floor(k / w), 1, 1, new Float32Array(4))) as Float32Array
+        return { etaM: px[0]!, maxEtaM: px[1]!, arrivalS: px[2]! < 0 ? null : px[2]! }
+      }),
+    )
+  }
+
+  setProbes(points: readonly GeoPoint[]): void {
+    this.checkAlive()
+    this.disposeProbes()
+    this.probeCount = points.length
+    if (!points.length) return
+    const texW = Math.ceil(points.length / 4)
+    if (texW > this.renderer.capabilities.maxTextureSize) throw new RangeError(`${points.length} probes exceed the GPU texture limit`)
+    // Four probes per texel as linear cell indices (exact in float32 below 2^24 cells); -1 = outside.
+    const idx = new Float32Array(texW * 4).fill(-1)
+    points.forEach((p, n) => (idx[n] = cellIndexOf(this.grid, p)))
+    this.probeTex = dataTexture(idx, texW, 1)
+    this.history = floatTarget(texW, PROBE_ROWS)
+    this.history.scissorTest = true
+    this.gather = new RawShaderMaterial({
+      glslVersion: GLSL3,
+      vertexShader,
+      fragmentShader: gatherFragment,
+      uniforms: { uCell: { value: null }, uProbes: { value: this.probeTex }, uW: this.uniforms.uW! },
+      depthTest: false,
+      depthWrite: false,
+    })
+  }
+
+  drainProbes(): { timesS: Float64Array; etaM: Float32Array } {
+    this.checkAlive()
+    this.flushHistory()
+    const p = this.probeCount
+    while (this.pending[0]?.data) {
+      const { times, texW, data } = this.pending.shift()!
+      for (let r = 0; r < times.length; r++) {
+        this.drained.push(data!.slice(r * texW * 4, r * texW * 4 + p))
+        this.drainedTimes.push(times[r]!)
+      }
+    }
+    const timesS = Float64Array.from(this.drainedTimes)
+    const etaM = new Float32Array(timesS.length * p)
+    let o = 0
+    for (const chunk of this.drained) {
+      etaM.set(chunk, o)
+      o += chunk.length
+    }
+    this.drainedTimes = []
+    this.drained = []
+    return { timesS, etaM }
+  }
+
   dispose(): void {
     if (this.disposed) return
+    this.disposeProbes()
     this.disposed = true
     for (const t of [...this.cell, ...this.flux]) t.dispose()
     this.staticTex.dispose()
@@ -229,6 +313,55 @@ class GpuSimulation implements GpuWaveSimulation {
     this.mass.dispose()
     this.momentum.dispose()
     this.mesh.geometry.dispose()
+  }
+
+  private disposeProbes(): void {
+    this.probeTex?.dispose()
+    this.history?.dispose()
+    this.gather?.dispose()
+    this.probeTex = null
+    this.history = null
+    this.gather = null
+    this.historyRow = 0
+    this.historyTimes = []
+    this.drainedTimes = []
+    this.drained = []
+    this.pending = []
+  }
+
+  /** Renders the probe values of the current state into the next history row (viewport and scissor = that row). */
+  private gatherRow(): void {
+    const target = this.history!
+    if (this.historyRow === PROBE_ROWS) this.flushHistory()
+    const row = this.historyRow
+    target.viewport.set(0, row, target.width, 1)
+    target.scissor.set(0, row, target.width, 1)
+    this.gather!.uniforms.uCell!.value = this.cell[this.cur].texture
+    this.pass(this.gather!, target)
+    this.historyRow++
+    this.historyTimes.push(this.timeS)
+  }
+
+  private flushHistory(): void {
+    const target = this.history
+    const rows = this.historyRow
+    if (!target || rows === 0) return
+    const texW = target.width
+    const entry = { times: this.historyTimes, texW, data: null as Float32Array | null }
+    const list = this.pending
+    list.push(entry)
+    // The PBO copy is ordered before later gathers into the same rows, so the target can be reused at once.
+    this.renderer.readRenderTargetPixelsAsync(target, 0, 0, texW, rows, new Float32Array(texW * rows * 4)).then(
+      (buf) => (entry.data = buf as Float32Array),
+      (e: Error) => {
+        // A lost readback leaves a gap in the series; consumers interpolate across it.
+        if (list === this.pending) console.warn('ocean: probe readback failed:', e.message)
+        entry.times = []
+        entry.data = new Float32Array(0)
+      },
+    )
+    this.historyRow = 0
+    this.historyTimes = []
   }
 
   private checkAlive(): void {
