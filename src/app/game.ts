@@ -22,7 +22,7 @@ import { createResultsPanel } from '../ui/panels/results'
 import { createTimelineBar } from '../ui/panels/timeline'
 import { createTopBar } from '../ui/panels/topbar'
 import { gpuName, initialQuality, QualityGovernor, readStoredQuality, storeQuality } from './autoQuality'
-import { framingRangeM, framingView, simulationWindowS } from './director'
+import { framingRangeM, framingView, postBurstShot, type Shot, simulationWindowS } from './director'
 import { createTargetMarker } from './marker'
 import { startTsunami, type TsunamiRun } from './tsunami'
 import { createPathLine } from './pathLine'
@@ -357,6 +357,9 @@ export async function startGame(app: HTMLElement): Promise<void> {
       result,
     )
 
+  // Second camera shot after the burst; dropped once the user has moved the camera since launch.
+  let shot: { s: Shot; point: GeoPoint } | null = null
+  let cameraTouched = false
   let launchGen = 0
   async function launch(): Promise<void> {
     if (!target || !current) {
@@ -364,6 +367,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
       return
     }
     const gen = ++launchGen
+    shot = null
     const result = current
     const ctx = (audioCtx ??= new AudioContext())
     void ctx.resume()
@@ -411,6 +415,9 @@ export async function startGame(app: HTMLElement): Promise<void> {
         .catch((e) => showStatus(`Tsunami simulation failed: ${(e as Error).message}`))
     }
     if (!result.validity.inModelRange) showStatus(result.validity.warnings[0] ?? 'This impact is outside the range of the scaling laws.', 9000)
+    const s = postBurstShot(result)
+    shot = s ? { s, point } : null
+    cameraTouched = false
     clock.play()
   }
 
@@ -543,6 +550,8 @@ export async function startGame(app: HTMLElement): Promise<void> {
   globe.canvas.addEventListener('pointerdown', (e) => {
     down = e.button === 0 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null
   })
+  globe.canvas.addEventListener('pointerdown', () => (cameraTouched = true))
+  globe.canvas.addEventListener('wheel', () => (cameraTouched = true), { passive: true })
   globe.canvas.addEventListener('pointerup', (e) => {
     if (!down) return
     const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y)
@@ -562,6 +571,11 @@ export async function startGame(app: HTMLElement): Promise<void> {
       showStatus(`Frame rate was low, quality set to ${lower}. You can change it in the top bar.`)
     }
     const step = clock.tick(Math.min(dtS, 0.25))
+    if (shot && active && clock.tS >= shot.s.atS) {
+      const { s, point } = shot
+      shot = null
+      if (!cameraTouched) void globe.flyTo(point, s.rangeM, s.durationS, s.view)
+    }
     if (active) globe.setDate(activeEpochMs + clock.tS * 1000)
     globe.sunDirection(sun)
     let flash = 0
