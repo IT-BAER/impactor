@@ -96,13 +96,20 @@ export function floodBoxes(grid: GeoGrid, coastal: CoastProbe[], maxBoxes: numbe
   return boxes.sort((a, b) => b.population - a.population).slice(0, maxBoxes)
 }
 
+/** A late coast at least this many times as populous as the least populous started box raises the capacity. */
+export const FAR_LARGER = 2
+
 /**
  * Bounded queue of at most max boxes (started + waiting), most populous kept: with room the item is admitted; when
- * full it replaces the least populous waiting (not started) box if it is more populous, else it is turned away.
+ * full it replaces the least populous waiting (not started) box if it is more populous. Otherwise, a coast at least
+ * FAR_LARGER times the least populous started box is admitted over capacity (up to 2 max); else it is turned away.
  */
-export function admitFlood<T extends { population: number }>(waiting: readonly T[], started: number, item: T, max: number): { admitted: boolean; evicted: T | null } {
-  if (started + waiting.length < max) return { admitted: true, evicted: null }
+export function admitFlood<T extends { population: number }>(waiting: readonly T[], started: readonly T[], item: T, max: number): { admitted: boolean; evicted: T | null } {
+  const total = started.length + waiting.length
+  if (total < max) return { admitted: true, evicted: null }
   let low: T | null = null
   for (const w of waiting) if (!low || w.population < low.population) low = w
-  return low && item.population > low.population ? { admitted: true, evicted: low } : { admitted: false, evicted: null }
+  if (low && item.population > low.population) return { admitted: true, evicted: low }
+  const least = started.reduce((m, s) => Math.min(m, s.population), Number.POSITIVE_INFINITY)
+  return total < 2 * max && item.population >= FAR_LARGER * least ? { admitted: true, evicted: null } : { admitted: false, evicted: null }
 }

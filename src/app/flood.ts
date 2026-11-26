@@ -1,7 +1,10 @@
 import type { FloodJob, FloodResult, GeoGrid, GeoPoint, GlobeApi } from '../contracts'
 import type { ElevationService } from '../data/elevation'
 import type { GpuWaveSimulation } from '../ocean'
-import { floodSurfaceM, type FloodRunInput } from '../ocean/flood/job'
+import type { CalibrationTable } from '../ocean/calibration'
+import { shoalingCoefficient } from '../ocean/flood/breaking'
+import { floodSurfaceM, type FloodRunInput, type FloodWave } from '../ocean/flood/job'
+import { cellIndexOf } from '../ocean/grid'
 import type { FloodWorkerReply } from '../ocean/flood/worker'
 import type { CoastProbe } from './coasts'
 import type { PopulationService } from '../data/population'
@@ -53,6 +56,16 @@ export interface FloodWaveSource {
   readonly grid: GeoGrid
   /** Amplitude calibration factor at a probe (src/app/tsunami.ts); null while it is computed. Absent = 1. */
   amplitudeFactor?(point: GeoPoint): number | null
+  /** Its period sets the impact wave's breaking-limited run-up (FloodRunInput.wave); none = no limit. */
+  readonly calibration?: CalibrationTable | null
+}
+
+/** Probe drain; the velocity arrays are present when the global solver records them (same layout as etaM). */
+interface ProbeDrain {
+  timesS: Float64Array
+  etaM: Float32Array
+  uEastMS?: Float32Array
+  uNorthMS?: Float32Array
 }
 
 interface Candidate {
@@ -61,10 +74,11 @@ interface Candidate {
   arrivalS: number | null
   /** Largest calibrated eta over the box probes, set when the window has been recorded. */
   peakM: number
-  /** Calibration factor per box probe, fixed when the box is queued. */
+  /** Calibration factor per box probe, fixed once the calibration is ready; arrivals wait for it. */
   factors: Float32Array | null
   state: 'recording' | 'queued' | 'running' | 'done' | 'skipped' | 'failed'
-  series: { timesS: Float64Array; etaM: Float32Array } | null
+  series: { timesS: Float64Array; etaM: Float32Array; uEastMS?: Float32Array; uNorthMS?: Float32Array } | null
+  wave: FloodWave | null
   /** Copy of the fine elevation sent to the worker (its buffer is transferred). */
   bedM: Float32Array | null
 }
@@ -74,7 +88,7 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
   const boxes = floodBoxes(source.grid, coastal, MAX_CANDIDATES, MAX_PROBES_PER_BOX)
   let offset = 0
   const cands: Candidate[] = boxes.map((box) => {
-    const c: Candidate = { box, offset, arrivalS: null, peakM: 0, factors: null, state: 'recording', series: null, bedM: null }
+    const c: Candidate = { box, offset, arrivalS: null, peakM: 0, factors: null, state: 'recording', series: null, wave: null, bedM: null }
     offset += box.probes.length
     return c
   })
@@ -84,12 +98,13 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
   const rawPeak = new Float32Array(p)
   let times: number[] = []
   let chunks: Float32Array[] = []
+  /** Velocity chunks parallel to chunks; null once a drain came without velocity. */
+  let uChunks: Float32Array[] | null = []
+  let vChunks: Float32Array[] | null = []
   let bound: GpuWaveSimulation | null = null
   let worker: Worker | null = null
   let running: Candidate | null = null
   let percent = 0
-  /** Boxes admitted and started (running, done or failed); waiting boxes are state 'queued'. */
-  let started = 0
   const done: FloodCoast[] = []
   let recordMs = 0
   let frames = 0
@@ -98,6 +113,8 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
   const resetRecording = () => {
     times = []
     chunks = []
+    uChunks = []
+    vChunks = []
     for (const c of cands) {
       if (c.state !== 'recording') continue
       c.arrivalS = null
@@ -112,37 +129,98 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
       sim.setProbes(probes)
       resetRecording()
     }
-    const { timesS, etaM } = sim.drainProbes()
+    const { timesS, etaM, uEastMS, uNorthMS } = sim.drainProbes() as ProbeDrain
     if (!timesS.length) return
+    const first = times.length
     for (let r = 0; r < timesS.length; r++) times.push(timesS[r]!)
     chunks.push(etaM)
+    if (uEastMS && uNorthMS && uChunks && vChunks) {
+      uChunks.push(uEastMS)
+      vChunks.push(uNorthMS)
+    } else {
+      uChunks = null
+      vChunks = null
+    }
     for (const c of cands) {
       if (c.state !== 'recording') continue
       for (let r = 0; r < timesS.length; r++) {
         for (let q = 0; q < c.box.probes.length; q++) {
           const v = etaM[r * p + c.offset + q]!
           if (v > rawPeak[c.offset + q]!) rawPeak[c.offset + q] = v
-          if (c.arrivalS === null && Math.abs(v) > ARRIVAL_M) c.arrivalS = timesS[r]!
         }
       }
+      if (c.arrivalS !== null) continue
+      // Arrival on the calibrated eta; the whole history is scanned when the factors have just become known.
+      if (!c.factors) {
+        const f = c.box.probes.map((q) => (source.amplitudeFactor ? source.amplitudeFactor(q) : 1))
+        if (f.some((v) => v === null)) continue
+        c.factors = Float32Array.from(f as number[])
+        scanArrival(c, 0)
+      } else scanArrival(c, first)
     }
+  }
+
+  /** First time from history row `from` on at which a box probe's calibrated |eta| exceeds ARRIVAL_M. */
+  const scanArrival = (c: Candidate, from: number) => {
+    let r = 0
+    for (const chunk of chunks) {
+      const steps = chunk.length / p
+      if (r + steps <= from) {
+        r += steps
+        continue
+      }
+      for (let s = Math.max(0, from - r); s < steps; s++) {
+        for (let q = 0; q < c.box.probes.length; q++) {
+          if (Math.abs(chunk[s * p + c.offset + q]! * c.factors![q]!) > ARRIVAL_M) {
+            c.arrivalS = times[r + s]!
+            return
+          }
+        }
+      }
+      r += steps
+    }
+  }
+
+  /** Deep-water impact wave of a box: twice the largest calibrated probe crest, linearly de-shoaled at its period. */
+  const waveFor = (c: Candidate): FloodWave | null => {
+    const periodS = source.calibration?.periodS
+    if (!(periodS && periodS > 0)) return null
+    let a = 0
+    c.box.probes.forEach((q, n) => {
+      const k = cellIndexOf(source.grid, q)
+      const depth = k < 0 ? 0 : -source.grid.data[k]!
+      if (depth > 0) a = Math.max(a, (rawPeak[c.offset + n]! * c.factors![n]!) / shoalingCoefficient(depth, periodS))
+    })
+    return a > 0 ? { periodS, deepHeightM: 2 * a } : null
   }
 
   const seriesFor = (c: Candidate, startS: number, endS: number) => {
     const n = c.box.probes.length
     const rows: number[] = []
     const vals: number[] = []
+    const us: number[] = []
+    const vs: number[] = []
     let r = 0
-    for (const chunk of chunks) {
+    chunks.forEach((chunk, ci) => {
       const steps = chunk.length / p
       for (let s = 0; s < steps; s++, r++) {
         const t = times[r]!
         if (t < startS - 60 || t > endS + 60) continue
         rows.push(t)
-        for (let q = 0; q < n; q++) vals.push(chunk[s * p + c.offset + q]! * c.factors![q]!)
+        for (let q = 0; q < n; q++) {
+          const f = c.factors![q]!
+          const o = s * p + c.offset + q
+          vals.push(chunk[o]! * f)
+          // Linear waves: the velocity scales with the amplitude.
+          if (uChunks && vChunks) {
+            us.push(uChunks[ci]![o]! * f)
+            vs.push(vChunks[ci]![o]! * f)
+          }
+        }
       }
-    }
-    return { timesS: Float64Array.from(rows), etaM: Float32Array.from(vals) }
+    })
+    const series = { timesS: Float64Array.from(rows), etaM: Float32Array.from(vals) }
+    return uChunks && vChunks ? { ...series, uEastMS: Float32Array.from(us), uNorthMS: Float32Array.from(vs) } : series
   }
 
   const finish = (c: Candidate, result: FloodResult | null) => {
@@ -159,7 +237,6 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
   const launch = async (c: Candidate) => {
     running = c
     c.state = 'running'
-    started++
     percent = 0
     const startS = (c.arrivalS ?? 0) - LEAD_S
     const endS = (c.arrivalS ?? 0) + WINDOW_S
@@ -174,7 +251,9 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
       if (disposed) return
       c.bedM = Float32Array.from(elev.data)
       const input: FloodRunInput = { id: c.box.id, elevation: elev, forcing: { probes: c.box.probes, ...c.series! }, startS, endS }
+      if (c.wave) input.wave = c.wave
       const transfer: Transferable[] = [elev.data.buffer, input.forcing.timesS.buffer, input.forcing.etaM.buffer]
+      if (input.forcing.uEastMS && input.forcing.uNorthMS) transfer.push(input.forcing.uEastMS.buffer, input.forcing.uNorthMS.buffer)
       if (people && people.width === elev.width && people.height === elev.height) {
         input.people = people.data
         transfer.push(people.data.buffer)
@@ -218,15 +297,13 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
       recordMs += performance.now() - t0
       frames++
       for (const c of cands) {
-        if (c.state !== 'recording' || c.arrivalS === null || sim.timeS < c.arrivalS + WINDOW_S) continue
-        const factors = c.box.probes.map((q) => (source.amplitudeFactor ? source.amplitudeFactor(q) : 1))
-        // Wait for the calibration; the raw history is kept meanwhile.
-        if (factors.some((f) => f === null)) continue
-        c.factors = Float32Array.from(factors as number[])
+        // An arrival is found only once the calibration factors are known (record), so c.factors is set here.
+        if (c.state !== 'recording' || c.arrivalS === null || !c.factors || sim.timeS < c.arrivalS + WINDOW_S) continue
         c.peakM = 0
         for (let q = 0; q < c.box.probes.length; q++) c.peakM = Math.max(c.peakM, rawPeak[c.offset + q]! * c.factors[q]!)
         const waiting = cands.filter((q) => q.state === 'queued')
-        const slot = c.peakM < MIN_OFFSHORE_M ? null : admitFlood(waiting.map((q) => q.box), started, c.box, MAX_FLOODS)
+        const started = cands.filter((q) => q.state === 'running' || q.state === 'done' || q.state === 'failed')
+        const slot = c.peakM < MIN_OFFSHORE_M ? null : admitFlood(waiting.map((q) => q.box), started.map((q) => q.box), c.box, MAX_FLOODS)
         if (!slot?.admitted) {
           c.state = 'skipped'
           continue
@@ -238,6 +315,7 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
         }
         c.state = 'queued'
         c.series = seriesFor(c, c.arrivalS - LEAD_S, c.arrivalS + WINDOW_S)
+        c.wave = waveFor(c)
       }
       if (!running) {
         const next = cands.filter((c) => c.state === 'queued').sort((a, b) => b.box.population - a.box.population)[0]
@@ -246,6 +324,7 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
     },
     get status(): FloodStatus {
       const waiting = cands.filter((c) => c.state === 'queued').length
+      const started = cands.filter((c) => c.state === 'running' || c.state === 'done' || c.state === 'failed').length
       const r = running
       return {
         running: r ? { index: done.length + cands.filter((c) => c.state === 'failed').length + 1, total: started + waiting, percent, label: r.box.label } : null,

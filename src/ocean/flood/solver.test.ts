@@ -137,6 +137,33 @@ describe('flood open boundary (Flather 1976)', () => {
     console.info(`plane wave max ${mx.toFixed(4)} m`)
     expect(Math.abs(mx / 0.5 - 1)).toBeLessThan(0.1)
   })
+
+  it('with the recorded external velocity, an outgoing wave in the external field leaves without reflection', () => {
+    // The west-going half of a 1 m hump leaves through the west edge, where the external field carries the same
+    // west-going wave (eta_ext, u_ext = -sqrt(g/h) eta_ext). The fitted direction (east, cos = 1) would push it back in.
+    const width = 600
+    const spec = cartesian(width, 1, 100, () => -50)
+    const x0 = width / 2
+    for (let i = 0; i < width; i++) spec.depthM[i]! += Math.exp(-(((i - x0) / 10) ** 2))
+    const s = new FloodSolver(spec)
+    const west = (t: number) => 0.5 * Math.exp(-(((x0 * 100 - c * t) / 1000) ** 2))
+    s.setOpenBoundary(Int32Array.from([0, width - 1]), Int8Array.from([OPEN_WEST, OPEN_EAST]), (tS, out) => {
+      out[0] = west(tS)
+      out[1] = 0
+    }, Float64Array.from([1, -1]), (tS, out) => {
+      out[0] = -Math.sqrt(GRAVITY_M_S2 / 50) * west(tS)
+      out[1] = 0
+    })
+    const exit = (340 * 100) / c
+    while (s.timeS < exit) s.advance(1)
+    let mx = 0
+    while (s.timeS < exit + (600 * 100) / c) {
+      s.advance(1)
+      for (let i = 0; i < width; i++) mx = Math.max(mx, Math.abs(s.h[i]! - 50))
+    }
+    console.info(`outgoing external wave: residual ${(mx / 0.5 * 100).toFixed(1)} %`)
+    expect(mx / 0.5).toBeLessThan(0.1)
+  })
 })
 
 describe('flood solver', () => {

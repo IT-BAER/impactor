@@ -75,6 +75,8 @@ export class FloodSolver {
   private forcedGain = new Float64Array(0)
   private forcing: ((tS: number, out: Float64Array) => void) | null = null
   private forcedLevel = new Float64Array(0)
+  private inflow: ((tS: number, out: Float64Array) => void) | null = null
+  private forcedVelocity = new Float64Array(0)
 
   constructor(spec: FloodGridSpec) {
     const { width: w, height: h } = spec
@@ -133,8 +135,16 @@ export class FloodSolver {
    * Modelling 9:231-252) with the external velocity of a progressive wave, u_ext = sqrt(g/h) eta_ext cos(theta), theta
    * = angle between its travel direction and the inward normal: q = sqrt(g h) ((1 + cos theta) eta_ext - eta), h = still
    * depth. cosIncidence[c] defaults to 1 (normal incidence). The incoming signal enters, outgoing waves leave.
+   * With velocity(t), which fills the external inward normal velocity per face (m/s), u_ext is taken from it instead:
+   * q = h u_ext + sqrt(g h) (eta_ext - eta), and cosIncidence is unused.
    */
-  setOpenBoundary(cells: Int32Array, sides: Int8Array, level: (tS: number, out: Float64Array) => void, cosIncidence?: Float64Array): void {
+  setOpenBoundary(
+    cells: Int32Array,
+    sides: Int8Array,
+    level: (tS: number, out: Float64Array) => void,
+    cosIncidence?: Float64Array,
+    velocity?: (tS: number, out: Float64Array) => void,
+  ): void {
     const w = this.width
     const hh = this.height
     if (sides.length !== cells.length || (cosIncidence && cosIncidence.length !== cells.length)) {
@@ -164,6 +174,8 @@ export class FloodSolver {
     this.forcedGain = gain
     this.forcedLevel = new Float64Array(cells.length)
     this.forcing = level
+    this.forcedVelocity = new Float64Array(cells.length)
+    this.inflow = velocity ?? null
   }
 
   volumeM3(): number {
@@ -304,10 +316,14 @@ export class FloodSolver {
     // Open boundary faces (Flather), external level at mid-step.
     if (this.forcing) {
       this.forcing(this.timeS + 0.5 * dt, this.forcedLevel)
+      this.inflow?.(this.timeS + 0.5 * dt, this.forcedVelocity)
       for (let c = 0; c < this.forced.length; c++) {
         const k = this.forced[c]!
         const cel = this.forcedCelerity[c]!
-        let q = cel * (this.forcedGain[c]! * this.forcedLevel[c]! - z[k]! - h[k]!)
+        const level = this.forcedLevel[c]!
+        let q = this.inflow
+          ? ((cel * cel) / G) * this.forcedVelocity[c]! + cel * (level - z[k]! - h[k]!)
+          : cel * (this.forcedGain[c]! * level - z[k]! - h[k]!)
         const cap = MAX_SPEED_M_S * Math.max(h[k]!, (cel * cel) / G)
         if (q > cap) q = cap
         else if (q < -cap) q = -cap

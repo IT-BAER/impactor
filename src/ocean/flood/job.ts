@@ -1,6 +1,7 @@
 import type { GeoPoint } from '../../contracts/common'
 import type { FloodResult, GeoGrid } from '../../contracts/ocean'
 import { EARTH_RADIUS_M } from '../constants'
+import { breakingDepthM, deepWaterWavelengthM, impactRunupM } from './breaking'
 import { FloodSolver, OPEN_EAST, OPEN_NORTH, OPEN_SOUTH, OPEN_WEST } from './solver'
 
 const DEG = Math.PI / 180
@@ -14,12 +15,24 @@ export const FLOODED_MIN_DEPTH_M = 0.1
 const SEA_SEED_DEPTH_M = 20
 /** Boundary cells take inverse-distance weights over this many nearest probes. */
 const PROBE_NEIGHBOURS = 3
+/** Runs per box at most when the run-up is capped, and the accepted run-up error against the cap. */
+const MAX_PASSES = 3
+const RUNUP_TOLERANCE = 0.1
 
 /** Global sea surface at probe points: etaM[step * probes.length + p] at timesS[step] (ascending). */
 export interface FloodForcing {
   probes: GeoPoint[]
   timesS: Float64Array
   etaM: Float32Array
+  /** Global depth-mean velocity east / north at the probes (m/s), same layout as etaM; replaces waveDirection when set. */
+  uEastMS?: Float32Array
+  uNorthMS?: Float32Array
+}
+
+/** Impact wave reaching the box: period (s) and deep-water height H0, crest to trough (m). */
+export interface FloodWave {
+  periodS: number
+  deepHeightM: number
 }
 
 export interface FloodRunInput {
@@ -32,6 +45,49 @@ export interface FloodRunInput {
   endS: number
   /** People per cell of the elevation grid (same layout); the result then counts people in flooded cells. */
   people?: Float32Array
+  /** With the impact wave, the forcing is scaled so that the run-up stays within the breaking law (breaking.ts). */
+  wave?: FloodWave
+}
+
+interface Metric {
+  dxM: Float64Array
+  dyM: number
+  faceWidthM: Float64Array
+}
+
+function metric(g: GeoGrid): Metric {
+  const { width: w, height: h } = g
+  const dLon = ((g.eastDeg - g.westDeg) / w) * DEG
+  const dxM = new Float64Array(h)
+  const faceWidthM = new Float64Array(h + 1)
+  for (let j = 0; j <= h; j++) {
+    faceWidthM[j] = EARTH_RADIUS_M * Math.cos((g.northDeg - (j * (g.northDeg - g.southDeg)) / h) * DEG) * dLon
+    if (j < h) dxM[j] = EARTH_RADIUS_M * Math.cos((g.northDeg - ((j + 0.5) * (g.northDeg - g.southDeg)) / h) * DEG) * dLon
+  }
+  return { dxM, dyM: EARTH_RADIUS_M * ((g.northDeg - g.southDeg) / h) * DEG, faceWidthM }
+}
+
+/**
+ * Mean slope from the shoreline down to depthM: depthM over the mean width of the sea band no deeper than depthM (its
+ * area over the sea-land shoreline length). Infinity when there is no such band or no shoreline.
+ */
+export function shelfSlope(g: GeoGrid, sea: Uint8Array, depthM: number): number {
+  const { width: w, height: h, data } = g
+  const { dxM, dyM, faceWidthM } = metric(g)
+  let area = 0
+  let shore = 0
+  for (let j = 0; j < h; j++) {
+    for (let i = 0; i < w; i++) {
+      const k = j * w + i
+      if (!sea[k]) continue
+      if (-data[k]! <= depthM) area += dxM[j]! * dyM
+      if (i > 0 && !sea[k - 1]) shore += dyM
+      if (i < w - 1 && !sea[k + 1]) shore += dyM
+      if (j > 0 && !sea[k - w]) shore += faceWidthM[j]!
+      if (j < h - 1 && !sea[k + w]) shore += faceWidthM[j + 1]!
+    }
+  }
+  return area > 0 && shore > 0 ? depthM / (area / shore) : Number.POSITIVE_INFINITY
 }
 
 /** Sea = below sea level and 4-connected to the wet boundary ring or to water deeper than SEA_SEED_DEPTH_M. */
@@ -123,20 +179,18 @@ export function waveDirection(forcing: FloodForcing): { east: number; north: num
 export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) => void): FloodResult {
   const g = input.elevation
   const { width: w, height: h } = g
-  const { probes, timesS, etaM } = input.forcing
+  const { probes, timesS, etaM, uEastMS, uNorthMS } = input.forcing
   const p = probes.length
   if (p === 0 || timesS.length === 0 || etaM.length !== p * timesS.length) throw new RangeError('flood forcing is empty or malformed')
+  const uE = uEastMS ?? null
+  const uN = uNorthMS ?? null
+  if ((uE || uN) && !(uE && uN && uE.length === etaM.length && uN.length === etaM.length)) {
+    throw new RangeError('flood forcing velocity differs from eta in size')
+  }
   if (!(input.endS > input.startS)) throw new RangeError('flood window must have endS > startS')
   if (input.people && input.people.length !== w * h) throw new RangeError('flood people grid differs from the elevation grid')
-  const dLon = ((g.eastDeg - g.westDeg) / w) * DEG
-  const dLat = ((g.northDeg - g.southDeg) / h) * DEG
   const latC = (j: number) => (g.northDeg - (j + 0.5) * (g.northDeg - g.southDeg) / h) * DEG
-  const dxM = new Float64Array(h)
-  const faceWidthM = new Float64Array(h + 1)
-  for (let j = 0; j <= h; j++) {
-    faceWidthM[j] = EARTH_RADIUS_M * Math.cos((g.northDeg - (j * (g.northDeg - g.southDeg)) / h) * DEG) * dLon
-    if (j < h) dxM[j] = EARTH_RADIUS_M * Math.cos(latC(j)) * dLon
-  }
+  const { dxM, dyM, faceWidthM } = metric(g)
   const sea = seaMask(g)
   const bedM = new Float64Array(w * h)
   const depthM = new Float64Array(w * h)
@@ -148,12 +202,11 @@ export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) =
     depthM[k] = sea[k] ? -z : 0
     manningN[k] = sea[k] ? MANNING_SEA : MANNING_LAND
   }
-  const solver = new FloodSolver({ width: w, height: h, bedM, depthM, dxM, dyM: EARTH_RADIUS_M * dLat, faceWidthM, manningN })
 
   // Domain-edge faces of wet ring cells are open; their external level is the global sea level, inverse-distance
   // weighted over the nearest probes (a corner cell has two faces).
-  // The external velocity follows the leading wave's direction (normal incidence if unknown).
-  const dir = waveDirection(input.forcing)
+  // The external velocity is the recorded global one, else that of the leading wave's direction (normal if unknown).
+  const dir = uE && uN ? null : waveDirection(input.forcing)
   const forced: number[] = []
   const sides: number[] = []
   const cosIn: number[] = []
@@ -194,33 +247,102 @@ export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) =
     }
     for (let e = 0; e < nb; e++) wgt[c * nb + e]! /= sum
   })
-  const atTime = new Float64Array(p)
-  let cursor = 0
-  let peakForcingM = 0
-  solver.setOpenBoundary(Int32Array.from(forced), Int8Array.from(sides), (tS, out) => {
-    const t = input.startS + tS
-    const last = timesS.length - 1
-    while (cursor < last && timesS[cursor + 1]! <= t) cursor++
-    const next = Math.min(cursor + 1, last)
-    const span = timesS[next]! - timesS[cursor]!
-    const f = span > 0 ? Math.min(1, Math.max(0, (t - timesS[cursor]!) / span)) : 0
-    // Before the first record the sea is at rest.
-    const rest = t < timesS[0]!
-    for (let q = 0; q < p; q++) atTime[q] = rest ? 0 : etaM[cursor * p + q]! * (1 - f) + etaM[next * p + q]! * f
-    for (let c = 0; c < out.length; c++) {
-      let v = 0
-      for (let e = 0; e < nb; e++) v += wgt[c * nb + e]! * atTime[idx[c * nb + e]!]!
-      out[c] = v
-      if (v > peakForcingM) peakForcingM = v
-    }
-  }, Float64Array.from(cosIn))
+  // Inward normal of each open face as (east, north).
+  const inEast = Float64Array.from(sides, (sd) => (sd === OPEN_WEST ? 1 : sd === OPEN_EAST ? -1 : 0))
+  const inNorth = Float64Array.from(sides, (sd) => (sd === OPEN_SOUTH ? 1 : sd === OPEN_NORTH ? -1 : 0))
 
-  const steps = Math.ceil((input.endS - input.startS) / solver.dtS)
-  const chunk = Math.max(1, Math.floor(steps / 100))
-  for (let s = 0; s < steps; s += chunk) {
-    solver.advance(Math.min(chunk, steps - s))
-    onProgress?.(Math.min(1, (s + chunk) / steps))
+  /** Runs the window with the external level and velocity times scale. */
+  const simulate = (scale: number, progress: (fraction: number) => void) => {
+    const solver = new FloodSolver({ width: w, height: h, bedM, depthM, dxM, dyM, faceWidthM, manningN })
+    const atEta = new Float64Array(p)
+    const atU = new Float64Array(p)
+    const atV = new Float64Array(p)
+    let cursor = 0
+    let at = Number.NaN
+    let peakForcingM = 0
+    // Probe values at global time t, linear in time; before the first record the sea is at rest.
+    const prepare = (t: number) => {
+      if (t === at) return
+      at = t
+      const last = timesS.length - 1
+      while (cursor < last && timesS[cursor + 1]! <= t) cursor++
+      const next = Math.min(cursor + 1, last)
+      const span = timesS[next]! - timesS[cursor]!
+      const f = span > 0 ? Math.min(1, Math.max(0, (t - timesS[cursor]!) / span)) : 0
+      const s0 = t < timesS[0]! ? 0 : scale * (1 - f)
+      const s1 = t < timesS[0]! ? 0 : scale * f
+      for (let q = 0; q < p; q++) {
+        const a = cursor * p + q
+        const b = next * p + q
+        atEta[q] = etaM[a]! * s0 + etaM[b]! * s1
+        if (uE && uN) {
+          atU[q] = uE[a]! * s0 + uE[b]! * s1
+          atV[q] = uN[a]! * s0 + uN[b]! * s1
+        }
+      }
+    }
+    const level = (tS: number, out: Float64Array) => {
+      prepare(input.startS + tS)
+      for (let c = 0; c < out.length; c++) {
+        let v = 0
+        for (let e = 0; e < nb; e++) v += wgt[c * nb + e]! * atEta[idx[c * nb + e]!]!
+        out[c] = v
+        if (v > peakForcingM) peakForcingM = v
+      }
+    }
+    const velocity = (tS: number, out: Float64Array) => {
+      prepare(input.startS + tS)
+      for (let c = 0; c < out.length; c++) {
+        let u = 0
+        let v = 0
+        for (let e = 0; e < nb; e++) {
+          u += wgt[c * nb + e]! * atU[idx[c * nb + e]!]!
+          v += wgt[c * nb + e]! * atV[idx[c * nb + e]!]!
+        }
+        out[c] = u * inEast[c]! + v * inNorth[c]!
+      }
+    }
+    solver.setOpenBoundary(Int32Array.from(forced), Int8Array.from(sides), level, Float64Array.from(cosIn), uE && uN ? velocity : undefined)
+    const steps = Math.ceil((input.endS - input.startS) / solver.dtS)
+    const chunk = Math.max(1, Math.floor(steps / 100))
+    for (let s = 0; s < steps; s += chunk) {
+      solver.advance(Math.min(chunk, steps - s))
+      progress(Math.min(1, (s + chunk) / steps))
+    }
+    return { solver, peakForcingM }
   }
+
+  // Breaking-limited run-up of the impact wave: above it the forcing is scaled down and rerun, R ~ scale^b with b from
+  // the last two runs (first guess 5/4, Synolakis 1987), until the run-up is within RUNUP_TOLERANCE of the cap.
+  let capM = Number.POSITIVE_INFINITY
+  if (input.wave) {
+    const l0 = deepWaterWavelengthM(input.wave.periodS)
+    const slope = shelfSlope(g, sea, breakingDepthM(input.wave.deepHeightM, l0))
+    if (Number.isFinite(slope)) capM = impactRunupM(input.wave.deepHeightM, l0, slope)
+  }
+  const passes = Number.isFinite(capM) ? MAX_PASSES : 1
+  const share = (pass: number) => (f: number) => onProgress?.((pass + f) / passes)
+  let run = simulate(1, share(0))
+  let scale = 1
+  let runupM = floodRunupM(run.solver.maxDepth, bedM, sea)
+  let high: { scale: number; runupM: number } | null = null
+  const near = (r: number) => Math.abs(Math.log(r / capM)) <= Math.log(1 + RUNUP_TOLERANCE)
+  for (let pass = 1; pass < passes && !near(runupM) && (pass > 1 || runupM > capM); pass++) {
+    let next: number
+    if (runupM > 0) {
+      const b = high && high.scale !== scale ? Math.log(high.runupM / runupM) / Math.log(high.scale / scale) : 1.25
+      next = scale * (capM / runupM) ** (1 / Math.min(4, Math.max(1, b)))
+    } else {
+      // Nothing flooded: back off halfway (geometric) towards the last run above the cap.
+      next = Math.sqrt(scale * high!.scale)
+    }
+    if (runupM > capM) high = { scale, runupM }
+    scale = next
+    run = simulate(scale, share(pass))
+    runupM = floodRunupM(run.solver.maxDepth, bedM, sea)
+  }
+  onProgress?.(1)
+  const { solver, peakForcingM } = run
 
   const depth = new Float32Array(w * h)
   let floodedAreaM2 = 0
@@ -246,4 +368,11 @@ export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) =
     ...(input.people ? { floodedPeople } : {}),
     confidence: 'low',
   }
+}
+
+/** Run-up: highest max water surface (bed + max depth) over initially dry cells flooded deeper than FLOODED_MIN_DEPTH_M. */
+function floodRunupM(maxDepth: ArrayLike<number>, bedM: ArrayLike<number>, sea: Uint8Array): number {
+  let r = 0
+  for (let k = 0; k < sea.length; k++) if (!sea[k] && maxDepth[k]! > FLOODED_MIN_DEPTH_M) r = Math.max(r, bedM[k]! + maxDepth[k]!)
+  return r
 }

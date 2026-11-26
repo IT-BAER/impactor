@@ -47,13 +47,22 @@ describe('flood boxes', () => {
 
 describe('admitFlood', () => {
   const box = (population: number) => ({ population })
+  const started = (...pops: number[]) => pops.map(box)
   it('admits while there is room, then replaces the least populous waiting box with a larger one', () => {
     const queued = [box(5), box(1), box(3)]
-    expect(admitFlood(queued, 0, box(2), 4)).toEqual({ admitted: true, evicted: null })
+    expect(admitFlood(queued, [], box(2), 4)).toEqual({ admitted: true, evicted: null })
     // Full (1 started + 3 waiting): a larger late coast evicts the smallest waiting one.
-    expect(admitFlood(queued, 1, box(2), 4)).toEqual({ admitted: true, evicted: queued[1] })
+    expect(admitFlood(queued, started(4), box(2), 4)).toEqual({ admitted: true, evicted: queued[1] })
     // A smaller one is turned away; started boxes are never evicted.
-    expect(admitFlood(queued, 1, box(1), 4)).toEqual({ admitted: false, evicted: null })
-    expect(admitFlood([], 4, box(1e9), 4)).toEqual({ admitted: false, evicted: null })
+    expect(admitFlood(queued, started(4), box(1), 4)).toEqual({ admitted: false, evicted: null })
+  })
+
+  it('a far larger coast arriving after all slots have started raises the capacity, up to twice max', () => {
+    // At least FAR_LARGER times the least populous started box: admitted over capacity, nothing evicted.
+    expect(admitFlood([], started(9, 8, 7, 2), box(4), 4)).toEqual({ admitted: true, evicted: null })
+    expect(admitFlood([], started(9, 8, 7, 2), box(3), 4)).toEqual({ admitted: false, evicted: null })
+    // Over capacity, waiting boxes are still evicted before the capacity grows again.
+    expect(admitFlood([box(6)], started(9, 8, 7, 2), box(7), 4)).toEqual({ admitted: true, evicted: box(6) })
+    expect(admitFlood([], started(9, 8, 7, 2, 1, 1, 1, 1), box(1e9), 4)).toEqual({ admitted: false, evicted: null })
   })
 })

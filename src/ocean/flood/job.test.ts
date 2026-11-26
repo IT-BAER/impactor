@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { GeoGrid } from '../../contracts/ocean'
-import { floodSurfaceM, runFlood, seaMask, waveDirection } from './job'
+import { EARTH_RADIUS_M } from '../constants'
+import { breakingDepthM, deepWaterWavelengthM, impactRunupM } from './breaking'
+import { floodSurfaceM, runFlood, seaMask, shelfSlope, waveDirection } from './job'
 
 // 60 x 40 cells of 30" at 36 N: sea 30 m deep in the west, beach 1:300 rising to +20 m, a closed hollow inland.
 function coast(): GeoGrid {
@@ -75,6 +77,44 @@ describe('flood job', () => {
     expect(d.east).toBeCloseTo(Math.SQRT1_2, 1)
     expect(d.north).toBeCloseTo(Math.SQRT1_2, 1)
     expect(waveDirection({ probes: probes.slice(0, 2), timesS, etaM: etaM.filter((_, k) => k % 4 < 2) })).toBeNull()
+  })
+
+  it('shelfSlope is the depth over the mean width of the sea band shallower than it', () => {
+    const g = coast()
+    // Depth <= 15 m: columns 25..29 (bed -15 .. -3), 5 cells wide in every row; the closed hollow is not sea.
+    let dx = 0
+    for (let j = 0; j < 40; j++) dx += EARTH_RADIUS_M * Math.cos(((36 + (40 - j - 0.5) / 120) * Math.PI) / 180) * ((1 / 120) * Math.PI) / 180
+    expect(shelfSlope(g, seaMask(g), 15)).toBeCloseTo(15 / (5 * (dx / 40)), 6)
+    // No sea shallower than the depth (a cliff coast): infinitely steep.
+    expect(shelfSlope(g, seaMask(g), 1)).toBe(Number.POSITIVE_INFINITY)
+  })
+
+  it('caps the run-up at the breaking impact-wave law (Korycansky & Lynett 2007) by scaling the forcing', () => {
+    const grid = coast()
+    const runup = (r: ReturnType<typeof runFlood>) => {
+      let mx = 0
+      for (let k = 0; k < r.depth.data.length; k++) if (r.depth.data[k]! > 0) mx = Math.max(mx, grid.data[k]! + r.depth.data[k]!)
+      return mx
+    }
+    const wave = { periodS: 179, deepHeightM: 4 }
+    const l0 = deepWaterWavelengthM(wave.periodS)
+    const law = impactRunupM(wave.deepHeightM, l0, shelfSlope(grid, seaMask(grid), breakingDepthM(wave.deepHeightM, l0)))
+    const free = runFlood({ id: 'f', elevation: grid, forcing: forcing(6), startS: 900, endS: 2800 })
+    const capped = runFlood({ id: 'c', elevation: grid, forcing: forcing(6), startS: 900, endS: 2800, wave })
+    console.info(`run-up free ${runup(free).toFixed(2)} m, law ${law.toFixed(2)} m, capped ${runup(capped).toFixed(2)} m`)
+    expect(runup(free)).toBeGreaterThan(law)
+    expect(runup(capped)).toBeLessThan(1.1 * law)
+    expect(runup(capped)).toBeGreaterThan(0.5 * law)
+    expect(capped.floodedAreaM2).toBeLessThan(free.floodedAreaM2)
+    expect(capped.peakForcingM).toBeLessThan(free.peakForcingM)
+    // A huge deep-water wave on this beach is not limited below the free run-up.
+    const big = runFlood({ id: 'b', elevation: grid, forcing: forcing(6), startS: 900, endS: 2800, wave: { periodS: 179, deepHeightM: 1000 } })
+    expect(big.floodedAreaM2).toBe(free.floodedAreaM2)
+  })
+
+  it('rejects a recorded velocity series of the wrong size', () => {
+    const f = forcing(1)
+    expect(() => runFlood({ id: 'v', elevation: coast(), forcing: { ...f, uEastMS: new Float32Array(3), uNorthMS: new Float32Array(3) }, startS: 900, endS: 1000 })).toThrow(RangeError)
   })
 
   it('rejects malformed forcing', () => {
