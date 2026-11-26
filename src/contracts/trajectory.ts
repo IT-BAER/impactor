@@ -31,6 +31,7 @@ export type ThrowOutcome =
       path: PathSample[]
     }
   | { kind: 'moon'; hitEpochMs: number; point: GeoPoint; speedMS: number; path: PathSample[] }
+  /** closestApproachM is measured to the Earth's centre. */
   | { kind: 'miss'; closestApproachM: number; closestEpochMs: number; path: PathSample[] }
 
 export interface BodyState {
