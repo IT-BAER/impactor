@@ -1,0 +1,522 @@
+{
+  "version": 1,
+  "objects": [
+    {
+      "id": "bennu",
+      "name": "Bennu-like rubble pile (C-type)",
+      "category": "asteroid",
+      "description": "Carbonaceous rubble-pile near-Earth asteroid 101955 Bennu, visited by OSIRIS-REx.",
+      "massKg": 73290000000.0,
+      "densityKgM3": 1190,
+      "diameterM": 489.7,
+      "dimensionsM": [
+        564.73,
+        536.1,
+        498.49
+      ],
+      "material": "Hydrated carbonaceous chondrite (CM/CI-like) boulders and regolith, ~40-50 % macroporosity",
+      "strengthPa": 18000.0,
+      "verified": true,
+      "sources": [
+        {
+          "citation": "Lauretta D. S. et al. (2019) The unexpected surface of asteroid (101955) Bennu. Nature 568, 55-60, Table 1",
+          "url": "https://doi.org/10.1038/s41586-019-1033-6",
+          "supports": "massKg, densityKgM3, volumeM3, dimensionsM"
+        },
+        {
+          "citation": "Collins G. S., Melosh H. J., Marcus R. A. (2005) Earth Impact Effects Program. MAPS 40, 817-840, eq. 9 (density-strength relation)",
+          "url": "https://doi.org/10.1111/j.1945-5100.2005.tb00157.x",
+          "supports": "strengthPa"
+        }
+      ]
+    },
+    {
+      "id": "itokawa",
+      "name": "Itokawa-like rubble pile (S-type)",
+      "category": "asteroid",
+      "description": "Peanut-shaped stony rubble-pile asteroid 25143 Itokawa, visited by Hayabusa.",
+      "massKg": 35100000000.0,
+      "densityKgM3": 1900,
+      "diameterM": 328,
+      "dimensionsM": [
+        535,
+        294,
+        209
+      ],
+      "material": "LL-chondrite-like rock fragments, ~40 % macroporosity",
+      "strengthPa": 67000.0,
+      "verified": true,
+      "sources": [
+        {
+          "citation": "Fujiwara A. et al. (2006) The rubble-pile asteroid Itokawa as observed by Hayabusa. Science 312, 1330-1334 (abstract)",
+          "url": "https://doi.org/10.1126/science.1125841",
+          "supports": "massKg, densityKgM3, dimensionsM"
+        },
+        {
+          "citation": "Collins et al. (2005) MAPS 40, 817-840, eq. 9",
+          "url": "https://doi.org/10.1111/j.1945-5100.2005.tb00157.x",
+          "supports": "strengthPa"
+        }
+      ]
+    },
+    {
+      "id": "psyche-fragment",
+      "name": "Psyche-like metal fragment (M-type), 1 km",
+      "category": "asteroid",
+      "description": "Hypothetical 1 km chip of a metal-rich M-type body with the bulk density of 16 Psyche.",
+      "massKg": 2180000000000.0,
+      "densityKgM3": 4172,
+      "diameterM": 1000,
+      "dimensionsM": [
+        1238,
+        1060,
+        762
+      ],
+      "material": "Metal-silicate mix (iron-nickel metal plus silicates/porosity)",
+      "strengthPa": 1400000.0,
+      "verified": true,
+      "sources": [
+        {
+          "citation": "JPL Small-Body Database, 16 Psyche physical parameters: density 4.172 +/- 0.145 g/cm^3 (Farnocchia et al. 2024, AJ 168, 21); extent 278 x 238 x 171 km, diameter 222 km (Shepard et al. 2021, PSJ 2, 125)",
+          "url": "https://ssd-api.jpl.nasa.gov/sbdb.api?sstr=16&phys-par=1",
+          "supports": "densityKgM3, dimensionsM (axis ratios)"
+        },
+        {
+          "citation": "Collins et al. (2005) MAPS 40, 817-840, eq. 9",
+          "url": "https://doi.org/10.1111/j.1945-5100.2005.tb00157.x",
+          "supports": "strengthPa"
+        }
+      ]
+    },
+    {
+      "id": "chelyabinsk",
+      "name": "Chelyabinsk-like stony meteoroid (S-type, LL5)",
+      "category": "asteroid",
+      "description": "The ~20 m ordinary-chondrite asteroid that air-burst over Chelyabinsk on 15 Feb 2013 (~500 kt TNT).",
+      "massKg": 13400000.0,
+      "densityKgM3": 3300,
+      "diameterM": 19.8,
+      "dimensionsM": [
+        19.8,
+        19.8,
+        19.8
+      ],
+      "material": "LL5 ordinary chondrite with shock veins",
+      "strengthPa": 1000000.0,
+      "verified": true,
+      "sources": [
+        {
+          "citation": "Popova O. P. et al. (2013) Chelyabinsk airburst, damage assessment, meteorite recovery, and characterization. Science 342, 1069-1073",
+          "url": "https://doi.org/10.1126/science.1242642",
+          "supports": "massKg, densityKgM3, diameterM"
+        },
+        {
+          "citation": "Borovicka J. et al. (2013) The trajectory, structure and origin of the Chelyabinsk asteroidal impactor. Nature 503, 235-237 (abstract: bulk strength ~1 MPa, breakup 45-30 km)",
+          "url": "https://doi.org/10.1038/nature12671",
+          "supports": "strengthPa"
+        },
+        {
+          "citation": "Brown P. G. et al. (2013) A 500-kiloton airburst over Chelyabinsk. Nature 503, 238-241 (abstract: ~19 m, 17-20 m)",
+          "url": "https://doi.org/10.1038/nature12741",
+          "supports": "diameterM"
+        }
+      ]
+    },
+    {
+      "id": "comet-67p",
+      "name": "Comet nucleus 67P/Churyumov-Gerasimenko",
+      "category": "comet",
+      "description": "Bilobate Jupiter-family comet nucleus mapped by ESA's Rosetta; highly porous ice-dust body.",
+      "massKg": 9982000000000.0,
+      "densityKgM3": 533,
+      "diameterM": 3293,
+      "dimensionsM": [
+        4340,
+        2600,
+        2120
+      ],
+      "material": "Dust-ice aggregate, 72-74 % porosity",
+      "strengthPa": 10,
+      "verified": true,
+      "sources": [
+        {
+          "citation": "Patzold M. et al. (2016) A homogeneous nucleus for comet 67P/Churyumov-Gerasimenko from its gravity field. Nature 530, 63-65 (abstract: GM 666.2 m^3/s^2, mass 9982e9 kg, density 533 kg/m^3, porosity 72-74 %)",
+          "url": "https://doi.org/10.1038/nature16535",
+          "supports": "massKg, densityKgM3"
+        },
+        {
+          "citation": "ESA, Inside Rosetta's comet (volume ~18.7 km^3, density 533 kg/m^3)",
+          "url": "https://www.esa.int/Science_Exploration/Space_Science/Rosetta/Inside_Rosetta_s_comet",
+          "supports": "volumeM3"
+        },
+        {
+          "citation": "Jorda L. et al. (2016) The global shape, density and rotation of Comet 67P/C-G. Icarus 277, 257-278 (abstract: principal-axis dimensions 4.34 x 2.60 x 2.12 km)",
+          "url": "https://doi.org/10.1016/j.icarus.2016.05.002",
+          "supports": "dimensionsM"
+        },
+        {
+          "citation": "Groussin O. et al. (2015) Gravitational slopes, geomorphology, and material strengths of the nucleus of comet 67P. A&A 583, A32 (abstract: tensile 3-15 Pa, upper limit 150 Pa; compressive 30-150 Pa)",
+          "url": "https://doi.org/10.1051/0004-6361/201526379",
+          "supports": "strengthPa"
+        }
+      ]
+    },
+    {
+      "id": "meteor-crater-iron",
+      "name": "Iron meteoroid (Meteor Crater impactor)",
+      "category": "asteroid",
+      "description": "The ~40 m iron-nickel body that dug Meteor Crater (Barringer), Arizona, ~50,000 years ago.",
+      "massKg": 268000000.0,
+      "densityKgM3": 8000,
+      "diameterM": 40,
+      "dimensionsM": [
+        40,
+        40,
+        40
+      ],
+      "material": "Iron-nickel (octahedrite, Canyon Diablo)",
+      "strengthPa": 49000000.0,
+      "verified": true,
+      "sources": [
+        {
+          "citation": "University of Arizona news release (9 Mar 2005) on Melosh H. J. & Collins G. S. (2005) Meteor Crater formed by low-velocity impact, Nature 434, 157: impactor 40 m, 300,000 tons, iron, about half fractured, ~12 km/s at the ground",
+          "url": "https://www.eurekalert.org/news-releases/679397",
+          "supports": "diameterM, massKg"
+        },
+        {
+          "citation": "Collins et al. (2005) MAPS 40, 817-840: iron density preset 8000 kg/m^3 and eq. 9",
+          "url": "https://doi.org/10.1111/j.1945-5100.2005.tb00157.x",
+          "supports": "densityKgM3, strengthPa"
+        }
+      ]
+    },
+    {
+      "id": "everest-rock",
+      "name": "Mount Everest-sized rock (8.85 km)",
+      "category": "natural",
+      "description": "Hypothetical dense-rock sphere as wide as Everest is tall (8,848.86 m), roughly the size of the Chicxulub impactor.",
+      "massKg": 1088000000000000.0,
+      "densityKgM3": 3000,
+      "diameterM": 8848.86,
+      "dimensionsM": [
+        8848.86,
+        8848.86,
+        8848.86
+      ],
+      "material": "Dense crustal rock (granite/gneiss class)",
+      "strengthPa": 340000.0,
+      "verified": true,
+      "sources": [
+        {
+          "citation": "The Kathmandu Post (8 Dec 2020) It's official: Mount Everest is 8,848.86 metres tall (joint Nepal-China announcement)",
+          "url": "https://kathmandupost.com/national/2020/12/08/it-s-official-mount-everest-is-8-848-86-metres-tall",
+          "supports": "diameterM"
+        },
+        {
+          "citation": "Collins et al. (2005) MAPS 40, 817-840: dense-rock density preset 3000 kg/m^3 and eq. 9",
+          "url": "https://doi.org/10.1111/j.1945-5100.2005.tb00157.x",
+          "supports": "densityKgM3, strengthPa"
+        }
+      ]
+    },
+    {
+      "id": "vesta",
+      "name": "4 Vesta",
+      "category": "planetary",
+      "description": "Second most massive main-belt body, a differentiated protoplanet mapped by Dawn.",
+      "massKg": 2.59E+20,
+      "densityKgM3": 3460,
+      "diameterM": 522770,
+      "dimensionsM": [
+        569240,
+        554480,
+        452660
+      ],
+      "material": "Basaltic crust (HED meteorites) over olivine mantle and iron core",
+      "strengthPa": 600000.0,
+      "verified": true,
+      "sources": [
+        {
+          "citation": "JPL Small-Body Database, 4 Vesta: GM 17.2882844 km^3/s^2, diameter 522.77 km, extent 569.24 x 554.48 x 452.66 km, density 3.460 g/cm^3 (Park R. S. et al. 2025, Nature Astronomy, doi:10.1038/s41550-025-02533-7)",
+          "url": "https://ssd-api.jpl.nasa.gov/sbdb.api?sstr=4&phys-par=1",
+          "supports": "massKg, densityKgM3, diameterM, dimensionsM"
+        },
+        {
+          "citation": "Collins et al. (2005) MAPS 40, 817-840, eq. 9",
+          "url": "https://doi.org/10.1111/j.1945-5100.2005.tb00157.x",
+          "supports": "strengthPa"
+        }
+      ]
+    },
+    {
+      "id": "ceres",
+      "name": "1 Ceres",
+      "category": "planetary",
+      "description": "Dwarf planet, largest body in the asteroid belt, partially differentiated rock-ice world mapped by Dawn.",
+      "massKg": 9.384E+20,
+      "densityKgM3": 2162,
+      "diameterM": 939400,
+      "dimensionsM": [
+        966200,
+        962000,
+        891800
+      ],
+      "material": "Hydrated silicates, carbonates, water ice",
+      "strengthPa": 100000.0,
+      "verified": true,
+      "sources": [
+        {
+          "citation": "Park R. S. et al. (2016) A partially differentiated interior for (1) Ceres deduced from its gravity field and shape. Nature 537, 515-517: M = (938.416 +/- 0.013) x 10^18 kg, density 2162 +/- 8 kg/m^3, volume 434.0 x 10^6 km^3, semi-axes 483.1, 481.0, 445.9 km",
+          "url": "https://doi.org/10.1038/nature18955",
+          "supports": "massKg, densityKgM3, volumeM3, dimensionsM"
+        },
+        {
+          "citation": "Collins et al. (2005) MAPS 40, 817-840, eq. 9",
+          "url": "https://doi.org/10.1111/j.1945-5100.2005.tb00157.x",
+          "supports": "strengthPa"
+        }
+      ]
+    },
+    {
+      "id": "moon",
+      "name": "The Moon",
+      "category": "planetary",
+      "description": "Earth's Moon; a giant-impact-scale projectile.",
+      "massKg": 7.346E+22,
+      "densityKgM3": 3344,
+      "diameterM": 3474800,
+      "dimensionsM": [
+        3476200,
+        3476200,
+        3472000
+      ],
+      "material": "Silicate rock (anorthositic crust, peridotitic mantle) with small iron core",
+      "strengthPa": 520000.0,
+      "verified": true,
+      "sources": [
+        {
+          "citation": "NASA NSSDC Moon Fact Sheet: mass 0.07346 x 10^24 kg, volume 2.1968 x 10^10 km^3, equatorial radius 1738.1 km, polar radius 1736.0 km, volumetric mean radius 1737.4 km, mean density 3344 kg/m^3",
+          "url": "https://nssdc.gsfc.nasa.gov/planetary/factsheet/moonfact.html",
+          "supports": "massKg, densityKgM3, volumeM3, diameterM, dimensionsM"
+        },
+        {
+          "citation": "Collins et al. (2005) MAPS 40, 817-840, eq. 9",
+          "url": "https://doi.org/10.1111/j.1945-5100.2005.tb00157.x",
+          "supports": "strengthPa"
+        }
+      ]
+    },
+    {
+      "id": "car",
+      "name": "Car (VW Golf 8.5)",
+      "category": "artificial",
+      "description": "Compact hatchback, Volkswagen Golf 8.5 1.4 TSI.",
+      "massKg": 1226,
+      "densityKgM3": 154,
+      "diameterM": 2.48,
+      "dimensionsM": [
+        4.282,
+        1.789,
+        1.483
+      ],
+      "material": "Steel unibody, aluminium, glass, plastics",
+      "strengthPa": 100000.0,
+      "verified": false,
+      "sources": [
+        {
+          "citation": "Volkswagen South Africa, The New Golf Specifications (2025): 1.4 TSI, length 4282 mm, width 1789 mm, height 1483 mm, curb vehicle mass 1226 kg, GVM 1810 kg",
+          "url": "https://www.vw.co.za/idhub/content/dam/onehub_pkw/importers/za/brochures/pv/VW-Golf-8.5-2025-SPEC-11-MAR.pdf",
+          "supports": "massKg, dimensionsM"
+        }
+      ]
+    },
+    {
+      "id": "city-bus",
+      "name": "City bus (Mercedes-Benz Citaro 12 m)",
+      "category": "artificial",
+      "description": "Standard 12 m low-floor city bus at its gross vehicle weight (full of passengers).",
+      "massKg": 19500,
+      "densityKgM3": 226,
+      "diameterM": 5.48,
+      "dimensionsM": [
+        12.135,
+        2.55,
+        3.095
+      ],
+      "material": "Steel/aluminium body frame, glass, interior",
+      "strengthPa": 100000.0,
+      "verified": false,
+      "sources": [
+        {
+          "citation": "Daimler Buses, The Citaro: Technical data and equipment at a glance (Citaro solo: length 12,135 mm, width 2,550 mm, height 3,095 mm, gross vehicle weight 19,500 kg)",
+          "url": "https://www.mercedes-benz-bus.com/gb/en/models/citaro/facts-citaro.pdf",
+          "supports": "massKg, dimensionsM"
+        }
+      ]
+    },
+    {
+      "id": "a380",
+      "name": "Airliner (Airbus A380-800)",
+      "category": "artificial",
+      "description": "World's largest passenger airliner at maximum take-off weight (fully fuelled).",
+      "massKg": 575000,
+      "densityKgM3": 237,
+      "diameterM": 16.67,
+      "dimensionsM": [
+        79.75,
+        72.73,
+        24.1
+      ],
+      "material": "Aluminium alloys, CFRP, GLARE; plus ~254 t of fuel at MTOW",
+      "strengthPa": 100000.0,
+      "verified": true,
+      "sources": [
+        {
+          "citation": "Airbus, A380 Aircraft Characteristics - Airport and Maintenance Planning, Rev. Dec 01/25: MTOW up to 575,000 kg (WV008/WV011), wingspan 79.75 m, length 72.73 m, fuselage width 7.14 m, pressurized fuselage volume 2,100 m^3, usable fuel 323,546 l",
+          "url": "https://www.aircraft.airbus.com/sites/default/files/2025-12/AC_A380_20251201.pdf",
+          "supports": "massKg, dimensionsM, volumeM3"
+        },
+        {
+          "citation": "Airbus A380 product page (length 73 m, wingspan 79.8 m, height 24 m)",
+          "url": "https://www.airbus.com/en/products-services/commercial-aircraft/passenger-aircraft/a380",
+          "supports": "dimensionsM"
+        }
+      ]
+    },
+    {
+      "id": "iss",
+      "name": "International Space Station",
+      "category": "artificial",
+      "description": "The ISS, the largest structure humans have put in orbit.",
+      "massKg": 419725,
+      "densityKgM3": 418,
+      "diameterM": 12.43,
+      "dimensionsM": [
+        109,
+        67,
+        20
+      ],
+      "material": "Aluminium pressure modules, steel/aluminium truss, solar arrays",
+      "strengthPa": 100000.0,
+      "verified": false,
+      "sources": [
+        {
+          "citation": "NASA, Space Station Facts and Figures: mass 925,335 lb (419,725 kg), pressurized volume 1,005 m^3, habitable volume 388 m^3, end-to-end 109 m, pressurized module length 67 m, truss 94 m, solar array wingspan 109 m",
+          "url": "https://www.nasa.gov/international-space-station/space-station-facts-and-figures/",
+          "supports": "massKg, volumeM3, dimensionsM"
+        }
+      ]
+    },
+    {
+      "id": "empire-state-building",
+      "name": "Skyscraper (Empire State Building)",
+      "category": "artificial",
+      "description": "102-storey Art Deco skyscraper in Manhattan (1931).",
+      "massKg": 331100000.0,
+      "densityKgM3": 316,
+      "diameterM": 126,
+      "dimensionsM": [
+        129,
+        57,
+        443.2
+      ],
+      "material": "Riveted steel frame, Indiana limestone and granite facade, brick, concrete floors",
+      "strengthPa": 1000000.0,
+      "verified": false,
+      "sources": [
+        {
+          "citation": "Empire State Realty Trust, ESB fact sheet: weighs 365,000 tons, volume 37 million cubic feet, 1,454 ft (443.2 m) to antenna tip, 102nd floor at 1,250 ft (381 m), site 79,288 ft^2",
+          "url": "https://esbnyc.com/sites/default/files/esb_fact_sheet_final.pdf",
+          "supports": "massKg, volumeM3, dimensionsM"
+        },
+        {
+          "citation": "Empire State Building, Facts & Figures (approximately 365,000 tons)",
+          "url": "https://www.esbnyc.com/about/facts-figures",
+          "supports": "massKg"
+        }
+      ]
+    },
+    {
+      "id": "aircraft-carrier",
+      "name": "Aircraft carrier (USS Gerald R. Ford, CVN 78)",
+      "category": "artificial",
+      "description": "Lead ship of the US Navy's largest warship class, at full load.",
+      "massKg": 101600000.0,
+      "densityKgM3": 410,
+      "diameterM": 77.9,
+      "dimensionsM": [
+        337.1,
+        78.0,
+        40.8
+      ],
+      "material": "High-strength steel hull and flight deck",
+      "strengthPa": 1000000.0,
+      "verified": false,
+      "sources": [
+        {
+          "citation": "US Navy, Commander Naval Air Force Atlantic, USS Gerald R. Ford (CVN 78) Command History: displacement 100,000 long tons full load, flight deck width 256 ft, height 134 ft, length 1,106 ft",
+          "url": "https://www.airlant.usff.navy.mil/Organization/Aircraft-Carriers/USS-Gerald-R-Ford-CVN-78/Command-History/",
+          "supports": "massKg, dimensionsM"
+        }
+      ]
+    },
+    {
+      "id": "tungsten-rod",
+      "name": "Tungsten rod ('Rods from God')",
+      "category": "artificial",
+      "description": "Kinetic-bombardment concept: a telephone-pole-sized tungsten rod dropped from orbit.",
+      "massKg": 8300,
+      "densityKgM3": 19250,
+      "diameterM": 0.937,
+      "dimensionsM": [
+        6.1,
+        0.3,
+        0.3
+      ],
+      "material": "Tungsten (or tungsten heavy alloy, 17-18.8 g/cm^3)",
+      "strengthPa": 1000000000.0,
+      "verified": false,
+      "sources": [
+        {
+          "citation": "Wikipedia, Kinetic bombardment (cites the 2003 USAF report 'Hypervelocity Rod Bundles': rods 6.1 m x 0.3 m)",
+          "url": "https://en.wikipedia.org/wiki/Kinetic_bombardment",
+          "supports": "dimensionsM"
+        },
+        {
+          "citation": "Plansee, W-MMC tungsten-based metal matrix composites brochure (09-2021): tungsten heavy alloys 17.0-18.8 g/cm^3 'similar to pure tungsten'; DENAL 920-120-25 yield 720 MPa, UTS 1030 MPa",
+          "url": "https://cdn.plansee-group.com/is/content/planseemedia/plansee/downloads/werkstoffe/W_MMC_Broschuere_Plansee_09-2021.pdf",
+          "supports": "strengthPa"
+        }
+      ]
+    },
+    {
+      "id": "voyager",
+      "name": "Voyager probe",
+      "category": "artificial",
+      "description": "Voyager 1 spacecraft (1977), now in interstellar space.",
+      "massKg": 721.9,
+      "densityKgM3": 597,
+      "diameterM": 1.32,
+      "dimensionsM": [
+        13,
+        3.66,
+        0.47
+      ],
+      "material": "Aluminium bus, aluminium honeycomb high-gain dish, booms, RTGs",
+      "strengthPa": 100000.0,
+      "verified": true,
+      "sources": [
+        {
+          "citation": "NASA NSSDCA Master Catalog, Voyager 1 (1977-084A): mass 721.9 kg; bus 47 cm high, 1.78 m flat to flat; high-gain antenna 3.66 m; magnetometer boom 13 m; science boom ~2.5 m",
+          "url": "https://nssdc.gsfc.nasa.gov/nmc/spacecraft/display.action?id=1977-084A",
+          "supports": "massKg, dimensionsM, volumeM3"
+        },
+        {
+          "citation": "NASA Science, Voyager spacecraft (3.7 m high-gain antenna)",
+          "url": "https://science.nasa.gov/mission/voyager/spacecraft/",
+          "supports": "dimensionsM"
+        }
+      ]
+    }
+  ]
+}

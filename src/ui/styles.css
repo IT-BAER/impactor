@@ -168,6 +168,14 @@
   color-scheme: dark;
 }
 
+/* A select sizes to its longest option; long library names must not widen the panel. */
+.ui-row > select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 70%;
+  text-overflow: ellipsis;
+}
+
 .ui-root input[type='number'] {
   width: 8em;
   text-align: right;

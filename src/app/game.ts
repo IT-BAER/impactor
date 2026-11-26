@@ -27,7 +27,7 @@ import { startTsunami, type TsunamiRun } from './tsunami'
 import { createPathLine } from './pathLine'
 import { createThrowPanel, type ThrowValues } from './throwPanel'
 import { throwInput } from './throwSetup'
-import { genericPresets } from './presets'
+import { createObjectCard, libraryObjects, libraryPresets, matchesObject } from './library'
 import { createZoneRings } from './zoneRings'
 
 const CLICK_SLOP_PX = 5
@@ -229,13 +229,23 @@ export async function startGame(app: HTMLElement): Promise<void> {
 
   const params = createParameterPanel(left, {
     initial: values,
-    presets: genericPresets,
+    presets: libraryPresets,
     onChange: (v) => {
+      const obj = libraryObjects.find((o) => o.id === v.objectId)
+      if (obj && !matchesObject(obj, v.diameterM, v.densityKgM3)) {
+        // The body was edited after picking: it is a custom body now, strength follows from density again.
+        const { objectId: _o, strengthPa: _s, ...rest } = v
+        v = rest
+        params.setValues(v)
+      }
       values = v
+      objectCard.show(libraryObjects.find((o) => o.id === v.objectId) ?? null)
       recompute()
     },
     onLaunch: () => void launch(),
   })
+
+  const objectCard = createObjectCard(left)
 
   let pickGen = 0
   const setTarget = async (point: GeoPoint) => {

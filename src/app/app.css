@@ -159,3 +159,111 @@ body {
     grid-template-columns: 280px 1fr 320px;
   }
 }
+
+.app-throw,
+.app-challenges {
+  margin-top: 16px;
+}
+
+.app-throw-hint,
+.app-throw-outcome {
+  margin: 0 0 10px;
+  font-size: 12px;
+}
+
+.app-challenge-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.app-challenge-item {
+  all: unset;
+  box-sizing: border-box;
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  color: var(--ui-text);
+}
+
+.app-challenge-item:hover,
+.app-challenge-item[aria-pressed='true'] {
+  background: rgba(127, 156, 192, 0.14);
+}
+
+.app-challenge-item:focus-visible {
+  outline: 1px solid var(--ui-accent-strong);
+}
+
+.app-challenge-done {
+  color: var(--ui-accent-strong);
+}
+
+.app-challenge-detail h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.app-challenge-goals {
+  margin: 8px 0;
+  padding-left: 18px;
+}
+
+.app-goal-pass {
+  color: #b9d3c4;
+}
+
+.app-goal-fail {
+  color: var(--ui-warn);
+}
+
+.app-challenge-hint summary {
+  cursor: pointer;
+  color: var(--ui-muted);
+}
+
+.app-challenge-sources {
+  padding-left: 18px;
+  font-size: 12px;
+}
+
+.app-challenge-sources a {
+  color: var(--ui-accent-strong);
+}
+
+.app-object {
+  margin-top: 16px;
+}
+
+.app-object-desc,
+.app-object-note {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
+.app-object-note {
+  color: var(--ui-warn);
+}
+
+.app-object-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 12px;
+  margin: 0 0 8px;
+}
+
+.app-object-facts dt {
+  color: var(--ui-muted);
+}
+
+.app-object-facts dd {
+  margin: 0;
+  text-align: right;
+}
