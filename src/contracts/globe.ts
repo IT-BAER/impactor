@@ -1,4 +1,4 @@
-import type { Group, Matrix4, PerspectiveCamera, Vector3, WebGLRenderer } from 'three'
+import type { Group, Matrix4, PerspectiveCamera, Texture, Vector3, WebGLRenderer } from 'three'
 import type { GeoPoint, QualityPreset } from './common'
 
 /** Permanent mark of an impact on the terrain. */
@@ -40,5 +40,19 @@ export interface GlobeApi {
   onFrame(callback: (dtS: number) => void): () => void
   addScar(scar: ImpactScar): string
   clearScars(): void
+  /** Renders one frame and returns it as a PNG; the caller hides its own DOM overlays. */
+  captureFrame(): Promise<Blob>
+  /** Tsunami drawn on the ocean surface from the wave solver textures; null removes it. */
+  setOceanOverlay(overlay: OceanOverlay | null): void
   dispose(): void
+}
+
+export interface OceanOverlay {
+  /** Float texture, sea surface elevation in metres; layout of the solver grid (row 0 = north). */
+  etaTexture: Texture
+  /** Float texture, running maximum of eta in metres, same layout. */
+  maxEtaTexture: Texture
+  bounds: { westDeg: number; southDeg: number; eastDeg: number; northDeg: number }
+  /** 'eta' shows the moving wave, 'max' the maximum height reached so far. */
+  mode: 'eta' | 'max'
 }
