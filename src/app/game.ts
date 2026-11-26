@@ -11,6 +11,7 @@ import { createImpactAudio, type ImpactAudio } from '../audio'
 import { createImpactVisual } from '../effects'
 import { createGlobe } from '../globe'
 import { physics } from '../physics'
+import { strengthFromDensity } from '../physics/entry'
 import { trajectory } from '../trajectory'
 import { createSimClock } from '../ui/clock'
 import { decodeShared, encodeShared } from '../ui/codec'
@@ -230,6 +231,8 @@ export async function startGame(app: HTMLElement): Promise<void> {
   const params = createParameterPanel(left, {
     initial: values,
     presets: libraryPresets,
+    autoStrengthPa: strengthFromDensity,
+    units,
     onChange: (v) => {
       const obj = libraryObjects.find((o) => o.id === v.objectId)
       if (obj && !matchesObject(obj, v.diameterM, v.densityKgM3)) {
@@ -237,6 +240,10 @@ export async function startGame(app: HTMLElement): Promise<void> {
         const { objectId: _o, strengthPa: _s, ...rest } = v
         v = rest
         params.setValues(v)
+      } else if (obj && v.strengthPa !== obj.strengthPa) {
+        // Only the strength was edited: keep the player's strength, the body is no longer the library object.
+        const { objectId: _o, ...rest } = v
+        v = rest
       }
       values = v
       objectCard.show(libraryObjects.find((o) => o.id === v.objectId) ?? null)
@@ -420,6 +427,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
     onUnitsChange: (u) => {
       units = u
       results.setUnits(u)
+      params.setUnits(u)
       params.setWaterDepth(waterDepthM > 0 ? waterDepthM : null, u)
     },
     onMuteChange: (m) => {

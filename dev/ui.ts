@@ -29,6 +29,7 @@ results.setPopulation(fixturePopulation)
 const params = createParameterPanel($('left'), {
   initial: { ...fixtureScenario.impactor, ...fixtureScenario.entry, rock: fixtureScenario.target.rock },
   presets: fixturePresets,
+  autoStrengthPa: (rho) => 10 ** (2.107 + 0.0624 * Math.sqrt(rho)),
   onChange: (v) => console.log('parameters', v),
   onLaunch: () => {
     clock.seek(clock.startS)

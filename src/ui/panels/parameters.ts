@@ -14,6 +14,9 @@ export interface Preset {
 export interface ParameterPanelOptions {
   initial: ParameterValues
   presets: Preset[]
+  /** Strength the model uses when the player leaves the field empty. */
+  autoStrengthPa(densityKgM3: number): number
+  units?: UnitSystem
   onChange(values: ParameterValues): void
   onLaunch(): void
 }
@@ -21,36 +24,56 @@ export interface ParameterPanelOptions {
 export interface ParameterPanelApi {
   /** Set the controls without emitting onChange. */
   setValues(values: ParameterValues): void
+  setUnits(units: UnitSystem): void
   /** Read-only water depth at the target; null hides the row. */
   setWaterDepth(depthM: number | null, units?: UnitSystem): void
   dispose(): void
 }
 
-type NumKey = 'diameterM' | 'densityKgM3' | 'velocityMS' | 'angleDeg'
+type NumKey = 'diameterM' | 'densityKgM3' | 'strengthPa' | 'velocityMS' | 'angleDeg'
 
 interface NumRow {
   key: NumKey
   label: string
-  unit: string
   min: number
   max: number
   log: boolean
-  /** Displayed value = SI value / scale. */
+  /** Empty input means undefined (model default). */
+  optional?: boolean
+}
+
+/** Displayed value = SI value / scale. */
+export interface DisplayUnit {
+  unit: string
   scale: number
 }
 
+const UNITS: Record<NumKey, Record<UnitSystem, DisplayUnit>> = {
+  diameterM: { metric: { unit: 'm', scale: 1 }, imperial: { unit: 'ft', scale: 0.3048 } },
+  densityKgM3: { metric: { unit: 'kg/m³', scale: 1 }, imperial: { unit: 'lb/ft³', scale: 16.018463 } },
+  strengthPa: { metric: { unit: 'MPa', scale: 1e6 }, imperial: { unit: 'psi', scale: 6894.757 } },
+  velocityMS: { metric: { unit: 'km/s', scale: 1000 }, imperial: { unit: 'mi/s', scale: 1609.344 } },
+  angleDeg: { metric: { unit: '°', scale: 1 }, imperial: { unit: '°', scale: 1 } },
+}
+
+export function displayUnit(key: NumKey, system: UnitSystem): DisplayUnit {
+  return UNITS[key][system]
+}
+
 const ROWS: NumRow[] = [
-  { key: 'diameterM', label: 'Diameter', unit: 'm', min: 0.01, max: 1e7, log: true, scale: 1 },
-  { key: 'densityKgM3', label: 'Density', unit: 'kg/m³', min: 100, max: 25000, log: true, scale: 1 },
-  { key: 'velocityMS', label: 'Speed', unit: 'km/s', min: 1000, max: 80000, log: false, scale: 1000 },
-  { key: 'angleDeg', label: 'Entry angle', unit: '°', min: 0.1, max: 90, log: false, scale: 1 },
+  { key: 'diameterM', label: 'Diameter', min: 0.01, max: 1e7, log: true },
+  { key: 'densityKgM3', label: 'Density', min: 100, max: 25000, log: true },
+  { key: 'strengthPa', label: 'Strength', min: 1, max: 1e10, log: true, optional: true },
+  { key: 'velocityMS', label: 'Speed', min: 1000, max: 80000, log: false },
+  { key: 'angleDeg', label: 'Entry angle', min: 0.1, max: 90, log: false },
 ]
 
 const SLIDER_STEPS = 1000
 
 export function createParameterPanel(container: HTMLElement, opts: ParameterPanelOptions): ParameterPanelApi {
   let values: ParameterValues = { ...opts.initial }
-  const controls = new Map<NumKey, { slider: HTMLInputElement; input: HTMLInputElement }>()
+  let units: UnitSystem = opts.units ?? 'metric'
+  const controls = new Map<NumKey, { slider: HTMLInputElement; input: HTMLInputElement; unit: HTMLElement }>()
   const cleanups: (() => void)[] = []
 
   const emit = () => opts.onChange({ ...values })
@@ -94,8 +117,9 @@ export function createParameterPanel(container: HTMLElement, opts: ParameterPane
     const slider = h('input', {
       type: 'range', min: 0, max: SLIDER_STEPS, step: 1, 'aria-label': `${row.label} slider`,
     })
-    const input = h('input', { id, type: 'number', step: 'any', inputmode: 'decimal' })
-    controls.set(row.key, { slider, input })
+    const input = h('input', { id, type: 'number', step: 'any', inputmode: 'decimal', ...(row.optional ? { placeholder: 'auto' } : {}) })
+    const unit = h('span', { class: 'ui-unit' })
+    controls.set(row.key, { slider, input, unit })
     const pos = () => Number(slider.value) / SLIDER_STEPS
     on(slider, 'input', () => {
       const v = row.log ? logScale.toValue(pos(), row.min, row.max) : row.min + pos() * (row.max - row.min)
@@ -105,17 +129,22 @@ export function createParameterPanel(container: HTMLElement, opts: ParameterPane
       emit()
     })
     on(input, 'change', () => {
-      const x = Number(input.value) * row.scale
-      if (!Number.isFinite(x) || input.value.trim() === '') return render()
-      values = { ...values, [row.key]: Math.min(row.max, Math.max(row.min, x)) }
+      if (row.optional && input.value.trim() === '') {
+        const { [row.key]: _cleared, ...rest } = values
+        values = rest as ParameterValues
+      } else {
+        const x = Number(input.value) * displayUnit(row.key, units).scale
+        if (!Number.isFinite(x) || input.value.trim() === '') return render()
+        values = { ...values, [row.key]: Math.min(row.max, Math.max(row.min, x)) }
+      }
       unset()
       render()
       emit()
     })
     root.append(
       h('div', { class: 'ui-row ui-row-slider' },
-        h('label', { for: id, text: row.label }),
-        h('span', { class: 'ui-input-unit' }, input, h('span', { class: 'ui-unit', text: row.unit })),
+        h('label', { for: id, text: row.label, ...(row.optional ? { title: 'Leave empty to derive it from the density (Collins et al. 2005, Eq. 9).' } : {}) }),
+        h('span', { class: 'ui-input-unit' }, input, unit),
         slider,
       ),
     )
@@ -180,12 +209,17 @@ export function createParameterPanel(container: HTMLElement, opts: ParameterPane
   function render(skip?: NumKey) {
     for (const row of ROWS) {
       const c = controls.get(row.key)!
-      const v = values[row.key]
+      const set = values[row.key]
+      const v = set ?? opts.autoStrengthPa(values.densityKgM3)
+      const du = displayUnit(row.key, units)
       // The slider being dragged keeps its own position.
       if (row.key !== skip) {
-        c.slider.value = String(Math.round((row.log ? logScale.toPos(v, row.min, row.max) : (v - row.min) / (row.max - row.min)) * SLIDER_STEPS))
+        const p = row.log ? logScale.toPos(v, row.min, row.max) : (v - row.min) / (row.max - row.min)
+        c.slider.value = String(Math.round(Math.min(1, Math.max(0, p)) * SLIDER_STEPS))
       }
-      c.input.value = sig3(v / row.scale)
+      c.input.value = set === undefined ? '' : sig3(set / du.scale)
+      if (row.optional) c.input.placeholder = `auto ${sig3(v / du.scale)}`
+      c.unit.textContent = du.unit
     }
     azText.textContent = `${Math.round(values.azimuthDeg)}°`
     dial.setAttribute('aria-valuenow', String(Math.round(values.azimuthDeg) % 360))
@@ -199,6 +233,10 @@ export function createParameterPanel(container: HTMLElement, opts: ParameterPane
   return {
     setValues(v) {
       values = { ...v }
+      render()
+    },
+    setUnits(u) {
+      units = u
       render()
     },
     setWaterDepth(depthM, units = 'metric') {
