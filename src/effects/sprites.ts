@@ -49,7 +49,7 @@ export function billboardBasis(c: V3, a: V3, halfW: number, minHalf: number): Bi
       const s: V3 = [ax[1] * n[2] - ax[2] * n[1], ax[2] * n[0] - ax[0] * n[2], ax[0] * n[1] - ax[1] * n[0]]
       const ls = Math.hypot(s[0], s[1], s[2])
       side = [s[0] / ls, s[1] / ls, s[2] / ls]
-      l = Math.max(lp, w)
+      l = w + (Math.max(halfL - halfW, 0) * lp) / halfL
     } else {
       l = w
     }
@@ -68,6 +68,13 @@ export const EMISSIVE_LINE_FLUX = 0.74602
 /** Distance (in half widths) past the core end where the emissive or the mean smoke profile falls to 1/2. */
 export const EMISSIVE_TAIL = 0.34
 export const SMOKE_TAIL = 0.71
+/** CPU mirror of the SMOKE_FRAG noise-path density at mean noise (n = 0.5), r2 in units of the half width. */
+export function smokeMeanDensity(r2: number): number {
+  if (r2 >= 1) return 0
+  const t = Math.min(1, Math.max(0, ((1 - r2) * 0.95 - 0.12) / 0.7))
+  return t * t * (3 - 2 * t)
+}
+
 /** Along-axis integral of the mean smoke density over both round ends, in half widths. */
 export const SMOKE_END_LENGTH = 1.4
 

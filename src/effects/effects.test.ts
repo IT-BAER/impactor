@@ -4,7 +4,7 @@ import type { EffectContext, ImpactResult, QualityPreset } from '../contracts'
 import { effectsFixtures, fixtureFrontRadiusM } from './fixtures'
 import { createImpactVisual } from './index'
 import { blackbodyLuminanceRel } from './blackbody'
-import { billboardBasis, capsuleFlux, chainHalfLength, EMISSIVE_DISC_FLUX, EMISSIVE_LINE_FLUX, EMISSIVE_TAIL, emissiveFalloff } from './sprites'
+import { billboardBasis, capsuleFlux, chainHalfLength, EMISSIVE_DISC_FLUX, EMISSIVE_LINE_FLUX, EMISSIVE_TAIL, emissiveFalloff, SMOKE_END_LENGTH, SMOKE_TAIL, smokeMeanDensity } from './sprites'
 import { activeEffects, buildSchedule, curtainState, flashCurve, plumeState, type SubEffect, trailOpticalDepth, visualFireball } from './schedule'
 
 function fixture(id: string): ImpactResult {
@@ -291,9 +291,10 @@ describe('billboard basis', () => {
     expect(facesCamera([-500, 400, -2000], [-60, 10, 200])).toBeGreaterThan(0)
   })
 
-  it('elongated half length is the axis projected across the view ray', () => {
+  it('elongated half length foreshortens the capsule core only, not its round ends', () => {
     const b = billboardBasis([0, 0, -1000], [60, 0, 80], 5, 0)
-    expect(b.l).toBeCloseTo(60, 6)
+    // Axis (60, 0, 80): half length 100, core 95, sin(theta) = 0.6 across the view ray.
+    expect(b.l).toBeCloseTo(0.6 * 95 + 5, 6)
     expect(b.w).toBe(5)
     // Axis along the view ray collapses to a round sprite.
     expect(billboardBasis([0, 0, -1000], [0, 0, 80], 5, 0).l).toBe(5)
@@ -338,6 +339,36 @@ describe('billboard basis', () => {
         hi = Math.max(hi, v)
       }
       expect(hi / lo).toBeLessThan(1.25)
+    }
+  })
+
+  it('a chain of dust capsules stays continuous as the trail spreads past the node spacing', () => {
+    let end = 0
+    const N = 20000
+    for (let i = 0; i < N; i++) end += (smokeMeanDensity(Math.pow(-1 + (2 * (i + 0.5)) / N, 2)) * 2) / N
+    expect(SMOKE_END_LENGTH).toBeCloseTo(end, 1)
+    // Node spacing 1140 m (Chelyabinsk-like path, medium budget) against trail radii from fresh to well spread.
+    for (const r of [150, 400, 750, 1013, 2500]) {
+      const spacing = 1140
+      const core = chainHalfLength(spacing, r, SMOKE_TAIL) - r
+      const along = (x: number): number => {
+        let sum = 0
+        for (let k = -8; k <= 8; k++) {
+          const ux = Math.max(0, Math.abs(x - k * spacing) - core) / r
+          sum += smokeMeanDensity(ux * ux)
+        }
+        return sum
+      }
+      let lo = Infinity
+      let hi = 0
+      for (let i = 0; i <= 100; i++) {
+        const v = along((i / 100) * spacing)
+        lo = Math.min(lo, v)
+        hi = Math.max(hi, v)
+      }
+      // No gap: the density never drops below one core; overlap ripple stays bounded (the mean is normalised by share).
+      expect(lo).toBeGreaterThan(0.9)
+      expect(hi).toBeLessThan(1.8 * lo)
     }
   })
 })

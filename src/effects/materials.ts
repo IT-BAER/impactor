@@ -141,7 +141,8 @@ vec4 billboard(vec3 center, vec3 axisL, float halfW) {
     if (length(ap) > 1e-3 * length(a)) {
       ax = normalize(ap);
       side = normalize(cross(ax, n));
-      l = max(length(ap), w);
+      // A capsule seen at an angle: the core foreshortens, the round ends of radius w do not.
+      l = w + max(halfL - halfW, 0.0) * length(ap) / halfL;
     } else {
       l = w;
     }
@@ -200,6 +201,7 @@ const SMOKE_FRAG = /* glsl */ `
 ${FRAG_HEAD}
 uniform sampler2D uSmokeAtlas;
 uniform float uSmokeAtlasOn;
+uniform float uAtlas;
 void main() {
   #include <logdepthbuf_fragment>
   vec2 q = capsuleUv(vUv, vCap);
@@ -207,8 +209,9 @@ void main() {
   if (r2 >= 1.0) discard;
   float d = 1.0 - r2;
   float dens;
-  if (uSmokeAtlasOn > 0.5 && vCap < 0.05) {
-    // One puff tile per round sprite, picked and mirrored by the seed.
+  if (uSmokeAtlasOn * uAtlas > 0.5) {
+    // One puff tile per discrete sprite (ejecta, rings), picked and mirrored by the seed. Chained trail
+    // sprites never use it: the tiles are isolated puffs with empty rims and would break the chain into beads.
     float tile = floor(fract(vSeed * 7.31 + 0.13) * 64.0);
     vec2 st = vUv * vec2(fract(vSeed * 3.7) < 0.5 ? -0.5 : 0.5, 0.5) + 0.5;
     dens = texture(uSmokeAtlas, (vec2(mod(tile, 8.0), floor(tile / 8.0)) + st) / 8.0).a;
@@ -216,7 +219,11 @@ void main() {
     // Elongated sprites (and the fallback) use 3D noise in units of the half width, so it is not stretched.
     vec3 np = vec3(vec2(vUv.x / (1.0 - vCap), vUv.y) * 0.42, 0.0) + vec3(vSeed, vSeed * 1.31, vSeed * 0.77);
     float n = texture(uNoise, np).r * 0.65 + texture(uNoise, np * 2.07 + 0.37).r * 0.35;
-    dens = smoothstep(0.0, 0.7, d * (0.35 + 1.2 * n) - 0.12);
+    // Discrete puffs: noise erodes the outline. Chained trail sprites: noise only scales the density, so the
+    // extent stays the mean profile and neighbours keep overlapping (see chainHalfLength).
+    dens = uAtlas > 0.5
+      ? smoothstep(0.0, 0.7, d * (0.35 + 1.2 * n) - 0.12)
+      : smoothstep(0.0, 0.7, d * 0.95 - 0.12) * clamp(0.45 + 1.1 * n, 0.0, 1.2);
   }
   float a = clamp(vColor.a * dens, 0.0, 1.0) * smoothstep(0.0, 0.35 * vHalfW, vLocalZ);
   if (a < 0.002) discard;
@@ -329,7 +336,7 @@ function spriteMaterial(vertexShader: string, kind: SpriteKind, shared: SharedUn
 }
 
 export function cpuSpriteMaterial(kind: SpriteKind, shared: SharedUniforms): ShaderMaterial {
-  return spriteMaterial(CPU_SPRITE_VERT, kind, shared, {}, kind === 'emissive' ? 1.5 : 0)
+  return spriteMaterial(CPU_SPRITE_VERT, kind, shared, { uAtlas: { value: 0 } }, kind === 'emissive' ? 1.5 : 0)
 }
 
 export function ballisticMaterial(shared: SharedUniforms, albedo: Vector3): ShaderMaterial {
@@ -345,6 +352,7 @@ export function ballisticMaterial(shared: SharedUniforms, albedo: Vector3): Shad
       uRise: { value: 0 },
       uAlpha: { value: 0 },
       uAlbedo: { value: albedo },
+      uAtlas: { value: 1 },
     },
     0,
   )
@@ -362,6 +370,7 @@ export function ringMaterial(shared: SharedUniforms, albedo: Vector3): ShaderMat
       uSize: { value: 0 },
       uAlpha: { value: 0 },
       uAlbedo: { value: albedo },
+      uAtlas: { value: 1 },
     },
     0,
   )
