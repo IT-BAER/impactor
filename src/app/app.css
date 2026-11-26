@@ -238,8 +238,37 @@ body {
   color: var(--ui-accent-strong);
 }
 
-.app-object {
+.app-object,
+.app-coasts {
   margin-top: 16px;
+}
+
+.app-coast-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.app-coast-table th {
+  color: var(--ui-muted);
+  font-weight: 400;
+  text-align: left;
+}
+
+.app-coast-table td,
+.app-coast-table th {
+  padding: 2px 4px 2px 0;
+}
+
+.app-coast-table td:nth-child(n + 2),
+.app-coast-table th:nth-child(n + 2) {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.app-coast-note {
+  margin: 8px 0 0;
+  font-size: 12px;
 }
 
 .app-object-desc,

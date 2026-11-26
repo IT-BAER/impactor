@@ -30,12 +30,17 @@ import { createThrowPanel, type ThrowValues } from './throwPanel'
 import { throwInput } from './throwSetup'
 import { createObjectCard, libraryObjects, libraryPresets, matchesObject } from './library'
 import { createZoneRings } from './zoneRings'
+import { coastalProbes, coastRows, type CoastProbe } from './coasts'
+import { createCoastPanel } from './coastPanel'
 
 const CLICK_SLOP_PX = 5
 const CLICK_MAX_MS = 450
 const POPULATION_DEBOUNCE_MS = 300
 /** Zone rings stay hidden while the first real-time minute plays. */
 const RINGS_HIDDEN_UNTIL_S = 60
+/** Coast table size and refresh period (wall clock); each refresh costs one GPU readback per row. */
+const COAST_ROWS = 20
+const COAST_SAMPLE_S = 2
 
 const DEFAULT_VALUES: ParameterValues = {
   diameterM: 60,
@@ -123,6 +128,9 @@ export async function startGame(app: HTMLElement): Promise<void> {
   let visual: ImpactVisual | null = null
   let scarAdded = false
   let tsunami: TsunamiRun | null = null
+  let coastProbes: CoastProbe[] = []
+  let coastCellKm = 0
+  let coastTimer = 0
   let audioCtx: AudioContext | null = null
   let audio: ImpactAudio | null = null
   let waveMode: 'eta' | 'max' = 'eta'
@@ -170,6 +178,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
       results.setDistanceEffects(current ? physics.effectsAt(current, d) : null)
     },
   })
+  const coasts = createCoastPanel(right, units)
 
   const buildScenario = (point: GeoPoint): Scenario => ({
     impactor: {
@@ -279,6 +288,8 @@ export async function startGame(app: HTMLElement): Promise<void> {
     visual = null
     tsunami?.dispose()
     tsunami = null
+    coastProbes = []
+    coasts.setRows(null)
     audio?.dispose()
     audio = null
     waveBtn.hidden = true
@@ -328,11 +339,18 @@ export async function startGame(app: HTMLElement): Promise<void> {
     if (result.tsunami && result.scenario.target.waterDepthM > 0) {
       const src = result.tsunami
       startTsunami(globe, src, () => elevation.globalGrid())
-        .then((run) => {
+        .then(async (run) => {
           if (gen !== launchGen) return run.dispose()
           tsunami = run
           run.setMode(waveMode)
           waveBtn.hidden = false
+          const g = run.grid
+          const halfWidthM = ((g.eastDeg - g.westDeg) / 2) * 111_195
+          const cities = await places.citiesWithin(src.center, Math.min(2.0e7, halfWidthM * 1.5), 4000).catch(() => [])
+          if (gen !== launchGen) return
+          coastProbes = coastalProbes(g, cities, COAST_ROWS)
+          coastCellKm = ((g.northDeg - g.southDeg) / g.height) * 111.195
+          coastTimer = COAST_SAMPLE_S
         })
         .catch((e) => showStatus(`Tsunami simulation failed: ${(e as Error).message}`))
     }
@@ -428,6 +446,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
       units = u
       results.setUnits(u)
       params.setUnits(u)
+      coasts.setUnits(u)
       params.setWaterDepth(waterDepthM > 0 ? waterDepthM : null, u)
     },
     onMuteChange: (m) => {
@@ -488,6 +507,12 @@ export async function startGame(app: HTMLElement): Promise<void> {
     if (visual && active) {
       visual.update(clock.tS, step)
       tsunami?.update(clock.tS)
+      coastTimer += dtS
+      if (tsunami && coastProbes.length && coastTimer >= COAST_SAMPLE_S) {
+        coastTimer = 0
+        const run = tsunami
+        coasts.setRows(coastRows(coastProbes, (p) => run.sample(p.cellPoint)), coastCellKm)
+      }
       if (audio) {
         const cam = globe.camera.position
         const r = cam.length()

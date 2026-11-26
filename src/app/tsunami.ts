@@ -1,4 +1,4 @@
-import type { GeoGrid, GlobeApi, TsunamiSource, WaveSolverFactory } from '../contracts'
+import type { GeoGrid, GeoPoint, GlobeApi, TsunamiSource, WaveSolverFactory } from '../contracts'
 import { createGpuWaveSolverFactory, isGpuWaveSimulation, type GpuWaveSimulation } from '../ocean'
 import { blockAverage, waveDomain } from './waveDomain'
 
@@ -11,6 +11,10 @@ const MAX_STEPS_PER_FRAME = 40
 
 export interface TsunamiRun {
   readonly simTimeS: number
+  /** Solver grid (elevation, negative = sea). */
+  readonly grid: GeoGrid
+  /** One GPU readback per call; keep the call rate low. */
+  sample(point: GeoPoint): { etaM: number; maxEtaM: number; arrivalS: number | null }
   /** Advance the wave towards the clock; restarts from 0 when the clock moves back. */
   update(tS: number): void
   setMode(mode: 'eta' | 'max'): void
@@ -38,6 +42,8 @@ export async function startTsunami(globe: GlobeApi, source: TsunamiSource, globa
     get simTimeS() {
       return sim.timeS
     },
+    grid,
+    sample: (point) => sim.sample(point),
     update(tS) {
       if (tS < 0) {
         globe.setOceanOverlay(null)
