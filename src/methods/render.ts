@@ -57,16 +57,18 @@ function globalBandsHtml(): string {
 export function examplesHtml(list: readonly ComparedExample[]): string {
   return list
     .map((ex) => {
-      const ok = ex.compared.filter((r) => r.ok).length
+      const tested = ex.compared.filter((r) => !r.differs)
+      const ok = tested.filter((r) => r.ok).length
       const rows = ex.compared.map((r) => [
         esc(r.label),
         esc(r.printed),
         r.ours === null ? 'not computed' : esc(fmt(r.ours)),
         r.deviation === null ? '&ndash;' : pct(r.deviation),
-        r.ok ? 'within tolerance' : '<strong class="bad">outside tolerance</strong>',
+        r.differs ? esc(r.differs) : r.ok ? 'within tolerance' : '<strong class="bad">outside tolerance</strong>',
       ])
+      const differing = ex.compared.length - tested.length
       return `<article class="example"><h4>${esc(ex.title)}</h4><p>${esc(ex.summary)} Regime computed here: <strong>${esc(ex.regime)}</strong>.
-        ${ok} of ${ex.compared.length} rows within tolerance.</p>${table(ex.title, ['Quantity', 'Live EIEP printed', 'This code now', 'Deviation', 'Tolerance rule'], rows, 'live-table')}</article>`
+        ${ok} of ${tested.length} compared rows within tolerance${differing ? `; ${differing} rows differ by design` : ''}.</p>${table(ex.title, ['Quantity', 'Live EIEP printed', 'This code now', 'Deviation', 'Tolerance rule'], rows, 'live-table')}</article>`
     })
     .join('')
 }

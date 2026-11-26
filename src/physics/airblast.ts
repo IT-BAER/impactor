@@ -3,7 +3,7 @@ import { J_PER_KT, P_AMBIENT_PA, SOUND_SPEED_MS } from './constants'
 
 export interface BlastSource {
   energyJ: number
-  /** Signed burst altitude; the live code also uses the negative Eq. 18 value for swarms that reach the ground. */
+  /** Burst altitude: Eq. 18 for airbursts, 0 for ground impacts (surface burst). */
   altitudeM: number
 }
 
@@ -20,12 +20,6 @@ function regularReflection(r1: number, z1: number): number {
 function machRegion(r1: number, z1: number): number {
   const rx = RX_M + 0.65 * z1
   return ((PX_PA * rx) / (4 * r1)) * (1 + 3 * (rx / r1) ** 1.3)
-}
-
-/** True when the live Mach-region law is defined for this source (r_x > 0). */
-export function machLawDefined(src: BlastSource): boolean {
-  const z1 = src.altitudeM / Math.cbrt(src.energyJ / J_PER_KT)
-  return RX_M + 0.65 * z1 > 0
 }
 
 /** Peak overpressure (Pa) at ground distance r; Eq. 57 scaling, Eq. 58 Mach boundary, linear blend over 0.00328 z_b1^2. */

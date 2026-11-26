@@ -226,7 +226,7 @@ export const paperVsLive: readonly (readonly [item: string, paper: string, live:
   ['Air blast, regular region', 'Eqs. 55 and 56', 'Collins et al. 2017 Eq. 7', 'Chelyabinsk, 0.05 %'],
   ['Mach <var>r</var><sub>x</sub>', '289 + 0.65 <var>z</var>', '290 + 0.65 <var>z</var>', 'Tunguska'],
   ['Blast energy', '<var>E</var>', 'max(<var>E</var><sub>atm</sub>, <var>E</var><sub>surface</sub>)', 'Chelyabinsk, Tunguska'],
-  ['Blast altitude, ground impacts', 'surface burst, <var>T</var> = <var>r</var>/<var>c</var><sub>0</sub>', 'signed Eq. 18 <var>z</var><sub>b</sub> (negative)', 'all 29 ground cases (arrival and pressure); see the limits section'],
+  ['Blast altitude, ground impacts', 'surface burst, <var>T</var> = <var>r</var>/<var>c</var><sub>0</sub>', 'signed Eq. 18 <var>z</var><sub>b</sub> (negative)', 'the simulator follows the paper here; see the limits section'],
   ['Recurrence', 'Eq. 3', 'Bland and Artemieva fit, max with 110 <var>E</var><sup>0.77</sup>', '40 of 40 cases'],
   ['Airburst energy printed', '-', 'energy before entry', '11 of 11 airburst cases'],
   ['Melt gate for water targets', '<var>v</var><sub>i</sub>', 'water-surface speed, seafloor energy', 'ocean_1km_d1000'],
@@ -262,7 +262,8 @@ export const validation = {
     ['Thermal: time of maximum, exposure, duration, effect lines, fireball radius', '18/18 each, 21/21', '0.07 %, 0.26 %, 0.18 %, exact, 0.00 %'],
     ['Seismic magnitude, Mercalli range, arrival', '27/27 each', '0.90 %, exact, truncation rule'],
     ['Ejecta arrival, thickness, fragment size', '18/18 each', '0.62 %, 2.18 %, 4.37 %'],
-    ['Air blast arrival, overpressure, wind, damage lines', '40/40 each', 'truncation rule, 0.13 %, 0.71 %, exact'],
+    ['Air blast arrival, overpressure, wind, damage lines (airbursts)', '11/11 each', 'truncation rule, within print precision, exact'],
+    ['Air blast, ground impacts (surface burst, Eq. 54)', '29/29', 'checked against Eq. 54, not the live output'],
     ['Water cavity diameter (legacy outputs)', '8/8', 'within print precision'],
     ['Tsunami arrival (errata Eq. 16, legacy outputs)', '7/7', '-'],
     ['Collapse-wave lower amplitude (legacy outputs)', '2/2 applicable rows', 'compared with the truncation interval'],
@@ -305,9 +306,10 @@ export const limits = {
   more: `
   <h3>Further limits of this implementation</h3>
   <ul>
-    <li><strong>Ground-impact air blast.</strong> To reproduce the live calculator, the blast source of a ground impact is placed at the negative altitude of Eq. 18, not on the surface.
-    This reproduces all 29 ground cases for arrival time and pressure, but it is not physical. For a 1 km stony body the shock appears 120 s after impact, for Chicxulub 245 s, and Barringer at 1 km
-    gives 1.5 bar where the surface-burst form gives 28.7 bar. For some iron impacts (for example 50 m at 11 km/s, vertical) the formula is undefined; the simulator then uses a surface burst and adds a warning.</li>
+    <li><strong>Ground-impact air blast.</strong> The simulator treats a ground impact as a surface burst (Eq. 54 with <var>z</var><sub>b</sub> = 0, arrival <var>r</var>/<var>c</var><sub>0</sub>), as the paper does.
+    The live calculator places the source at the negative altitude of Eq. 18 instead, which is not physical: for a 1 km stony body its shock appears 120 s after impact, for Chicxulub 245 s,
+    and Barringer at 1 km gives 1.5 bar where the surface burst gives 28.7 bar. The 29 ground cases therefore differ from the live output for air blast arrival, overpressure, wind and damage lines;
+    the test checks them against Eq. 54 instead.</li>
     <li><strong>Settling criterion.</strong> The seafloor-impact criterion does not apply to bodies with density at or below water, which always form a crater.</li>
     <li><strong>Tsunami.</strong> No dispersion; far-field amplitudes are likely overpredicted, and the near field (within about 5 crater radii) is outside the validity of shallow-water models
     (Wünnemann et al. 2010). The initial cavity is a deliberately simple starting condition, with amplitude capped by the water depth. Always low confidence.</li>

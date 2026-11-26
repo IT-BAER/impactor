@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest'
 import type { ImpactResult } from '../contracts'
+import { SOUND_SPEED_MS } from './constants'
 import { physics } from './index'
 import { liveCases, scenarioOf } from './testing/cases'
 import { firstNumeral, printedRelTol, romanRange, tolFor } from './testing/printed'
@@ -180,11 +181,21 @@ describe('live EIEP reference cases', () => {
     printed('ejecta_thickness', at.ejecta?.thicknessM.value)
     printed('ejecta_mean_fragment_diameter', at.ejecta?.meanFragmentDiameterM?.value)
 
-    // Air blast
-    seconds('airblast_arrival', at.airblast?.arrivalS)
-    printed('peak_overpressure', at.airblast?.overpressurePa.value)
-    printed('max_wind_velocity', at.airblast?.windMS.value)
-    lines('airblast_damage', at.airblast?.effects)
+    // Air blast. Ground impacts burst at the surface (owner decision D1): the live code's negative Eq. 18 altitude
+    // is not reproduced, so those cases are checked against Eq. 54 with z_b = 0 and arrival r / c0 instead.
+    if (result.regime === 'ground') {
+      const eSurface = result.entry.releasedEnergyJ.value
+      const k = Math.cbrt(Math.max(eSurface, result.energyJ.value - eSurface) / 4.184e12)
+      const r1 = c.input.distance_m / k
+      const p = ((75_000 * 290) / (4 * r1)) * (1 + 3 * (290 / r1) ** 1.3)
+      cmp('peak_overpressure[surface burst]', at.airblast?.overpressurePa.value, p, 1e-9)
+      cmp('airblast_arrival[surface burst]', at.airblast?.arrivalS, c.input.distance_m / SOUND_SPEED_MS, 1e-9)
+    } else {
+      seconds('airblast_arrival', at.airblast?.arrivalS)
+      printed('peak_overpressure', at.airblast?.overpressurePa.value)
+      printed('max_wind_velocity', at.airblast?.windMS.value)
+      lines('airblast_damage', at.airblast?.effects)
+    }
 
     expect(failures).toEqual([])
   })

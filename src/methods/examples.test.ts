@@ -11,7 +11,7 @@ describe('live comparison table', () => {
   })
 
   it('every example row is computed and matches the printed live value', () => {
-    const bad = runExamples().flatMap((ex) => ex.compared.filter((r) => !r.ok).map((r) => `${ex.id}: ${r.label} ours=${r.ours} printed=${r.printed}`))
+    const bad = runExamples().flatMap((ex) => ex.compared.filter((r) => !r.ok && !r.differs).map((r) => `${ex.id}: ${r.label} ours=${r.ours} printed=${r.printed}`))
     expect(bad).toEqual([])
   })
 })

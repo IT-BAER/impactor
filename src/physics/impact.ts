@@ -45,7 +45,6 @@ function warningsOf(m: Model): string[] {
   if (s.impactor.diameterM > 1000) w.push('The atmospheric entry model is stated for bodies smaller than about 1 km; it is applied here as in the live calculator.')
   if (m.volumeRatio >= 0.1) w.push('The crater volume is over a tenth of the Earth volume: the Earth is strongly disturbed (Collins et al. 2005, Table 5).')
   if (m.regime === 'airburst' || m.regime === 'burnup') w.push('Thermal radiation of airbursts is not modelled by Collins et al. (2005); no fireball or thermal values are given.')
-  if (m.blastSurfaceFallback) w.push('The live airblast law is undefined for this swarm impact; the surface-burst form (Eq. 54, 64) is used instead.')
   if (energyMt(m.energyJ) > 1e4) w.push('Air blast is overestimated by a factor of 2-5 above about 10,000 Mt (finite atmosphere).')
   if (m.crater) {
     if (s.entry.angleDeg <= 15) w.push('Melt volume is overestimated by about 2x at entry angles of 15 degrees or less.')

@@ -57,7 +57,7 @@ export function airblastAt(m: Model, r: number): AirblastAtDistance | null {
   const p = overpressure(b, r)
   const u = peakWind(p)
   const note =
-    b.altitudeM > 0 && r < 3 * b.altitudeM ? 'within 3 burst altitudes the peak may reach 2p (Collins et al. 2017)' : 'live EIEP code: signed Eq. 18 burst altitude, energy max(E_atm, E_surface)'
+    b.altitudeM > 0 && r < 3 * b.altitudeM ? 'within 3 burst altitudes the peak may reach 2p (Collins et al. 2017)' : b.altitudeM > 0 ? 'Eq. 18 burst altitude, energy max(E_atm, E_surface) as in the live EIEP code' : 'surface burst (Collins 2005 §8); the live EIEP code uses a negative Eq. 18 altitude here'
   return {
     overpressurePa: q(p, 'Pa', src('collins2017', '(7); Collins 2005 (54), (57), (58)', note)),
     windMS: q(u, 'm/s', src('collins2005', '(59)')),

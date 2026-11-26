@@ -1,6 +1,6 @@
 // Internal impact model: every number of ImpactResult and the distance functions derive from this.
 import type { Regime, Scenario } from '../contracts'
-import { machLawDefined, overpressure, type BlastSource } from './airblast'
+import { overpressure, type BlastSource } from './airblast'
 import {
   FIREBALL_MIN_SPEED_MS,
   J_PER_MT,
@@ -47,8 +47,6 @@ export interface Model {
   fireballRadiusAnyM: number
   magnitude: number | null
   blast: BlastSource | null
-  /** The live negative burst altitude made the Mach law undefined; the surface-burst form is used instead. */
-  blastSurfaceFallback: boolean
   /** Eq. 21 transient diameter without water layer or crater-field halving; drives the planet-scale test. */
   bareTransientM: number
   /** Collins 2005 Table 5: V_tc / V_E. */
@@ -107,20 +105,17 @@ export function buildModel(scenario: Scenario): Model {
   const withPlanet = { ...base, bareTransientM, volumeRatio }
 
   if (bareTransientM > PLANET_SCALE_TRANSIENT_DIAMETER_M || volumeRatio > 0.5) {
-    return { ...withPlanet, ...none, regime: 'planetScale', blast: null, blastSurfaceFallback: false }
+    return { ...withPlanet, ...none, regime: 'planetScale', blast: null }
   }
 
-  // Live code: blast energy max(E_atm, E_surface); burst altitude is the signed Eq. 18 value, 0 when intact.
-  let blast: BlastSource = { energyJ: Math.max(atmosphereEnergyJ, surfaceEnergyJ), altitudeM: entry.burstAltSignedM ?? 0 }
-  let blastSurfaceFallback = false
-  if (!machLawDefined(blast)) {
-    blast = { ...blast, altitudeM: 0 }
-    blastSurfaceFallback = true
-  }
+  // Blast energy max(E_atm, E_surface) as in the live code. Ground impacts burst at the surface (Collins 2005 §8);
+  // the live code's negative Eq. 18 altitude for swarms that reach the ground is not used.
+  const airburst = entry.burstAltSignedM !== null && entry.burstAltSignedM > 0
+  const blast: BlastSource = { energyJ: Math.max(atmosphereEnergyJ, surfaceEnergyJ), altitudeM: airburst ? (entry.burstAltSignedM as number) : 0 }
 
-  if (entry.burstAltSignedM !== null && entry.burstAltSignedM > 0) {
+  if (airburst) {
     const regime: Regime = overpressure(blast, 0) < BURNUP_GROUND_ZERO_PA ? 'burnup' : 'airburst'
-    return { ...withPlanet, ...none, regime, blast, blastSurfaceFallback }
+    return { ...withPlanet, ...none, regime, blast }
   }
 
   const vSurface = entry.endVelocityMS
@@ -147,7 +142,7 @@ export function buildModel(scenario: Scenario): Model {
     : null
   const fireball = vSurface >= FIREBALL_MIN_SPEED_MS ? fireballModel(surfaceEnergyJ, vSurface) : null
   const magnitude = groundImpact ? richterMagnitude(groundImpact.energyJ) : null
-  return { ...withPlanet, regime: 'ground', water, groundImpact, crater, fireball, magnitude, blast, blastSurfaceFallback }
+  return { ...withPlanet, regime: 'ground', water, groundImpact, crater, fireball, magnitude, blast }
 }
 
 export function energyMt(energyJ: number): number {

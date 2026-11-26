@@ -15,8 +15,12 @@ export interface Row {
   half: number
   /** Arrival times are printed as truncated whole seconds: compare with [ref, ref + 1). */
   truncated?: boolean
+  /** The simulator deliberately departs from the live value here; shown with this reason, not tested against it. */
+  differs?: string
   get: (r: ImpactResult, fx: DistanceEffects) => number | null | undefined
 }
+
+const SURFACE_BURST = 'differs by design: surface burst (paper) instead of the live negative burst altitude'
 
 export interface Example {
   id: string
@@ -70,9 +74,9 @@ export const examples: Example[] = [
       { label: 'Final crater diameter (m)', printed: '1.4 km', ref: 1400, half: 50, get: (r) => r.crater?.finalDiameterM.value },
       { label: 'Final crater depth (m)', printed: '300', ref: 300, half: 5, get: (r) => r.crater?.finalDepthM.value },
       { label: 'Seismic magnitude', printed: '5.1', ref: 5.1, half: 0.05, get: (r) => r.seismicMagnitude?.value },
-      { label: 'Air blast arrival (s)', printed: '35', ref: 35, half: 0, truncated: true, get: (_r, fx) => airblast(fx)?.arrivalS },
-      { label: 'Peak overpressure (Pa)', printed: '3299.336', ref: 3299.336, half: 0.0005, get: (_r, fx) => airblast(fx)?.overpressurePa.value },
-      { label: 'Maximum wind (m/s)', printed: '7.669', ref: 7.669, half: 0.0005, get: (_r, fx) => airblast(fx)?.windMS.value },
+      { label: 'Air blast arrival (s)', printed: '35', ref: 35, half: 0, truncated: true, differs: SURFACE_BURST, get: (_r, fx) => airblast(fx)?.arrivalS },
+      { label: 'Peak overpressure (Pa)', printed: '3299.336', ref: 3299.336, half: 0.0005, differs: SURFACE_BURST, get: (_r, fx) => airblast(fx)?.overpressurePa.value },
+      { label: 'Maximum wind (m/s)', printed: '7.669', ref: 7.669, half: 0.0005, differs: SURFACE_BURST, get: (_r, fx) => airblast(fx)?.windMS.value },
     ],
   },
   {
@@ -92,8 +96,8 @@ export const examples: Example[] = [
       { label: 'Seismic magnitude', printed: '9.0', ref: 9.0, half: 0.05, get: (r) => r.seismicMagnitude?.value },
       { label: 'Thermal exposure (J/m^2)', printed: '1.84e9', ref: 1.84e9, half: 0.005e9, get: (_r, fx) => fx.thermal?.exposureJM2.value },
       { label: 'Ejecta thickness (m)', printed: '8.5', ref: 8.5, half: 0.05, get: (_r, fx) => fx.ejecta?.thicknessM.value },
-      { label: 'Air blast arrival (s)', printed: '361', ref: 361, half: 0, truncated: true, get: (_r, fx) => airblast(fx)?.arrivalS },
-      { label: 'Peak overpressure (Pa)', printed: '3171055.154', ref: 3_171_055.154, half: 0.0005, get: (_r, fx) => airblast(fx)?.overpressurePa.value },
+      { label: 'Air blast arrival (s)', printed: '361', ref: 361, half: 0, truncated: true, differs: SURFACE_BURST, get: (_r, fx) => airblast(fx)?.arrivalS },
+      { label: 'Peak overpressure (Pa)', printed: '3171055.154', ref: 3_171_055.154, half: 0.0005, differs: SURFACE_BURST, get: (_r, fx) => airblast(fx)?.overpressurePa.value },
     ],
   },
 ]
@@ -104,6 +108,7 @@ export interface ComparedRow {
   ours: number | null
   deviation: number | null
   ok: boolean
+  differs?: string
 }
 
 export interface ComparedExample extends Example {
@@ -130,6 +135,7 @@ export function runExamples(): ComparedExample[] {
         ours,
         deviation: ours === null ? null : (ours - row.ref) / row.ref,
         ok: ours !== null && within(row, ours),
+        ...(row.differs ? { differs: row.differs } : {}),
       }
     })
     return { ...ex, regime: r.regime, compared }
