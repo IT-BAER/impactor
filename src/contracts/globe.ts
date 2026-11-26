@@ -1,0 +1,44 @@
+import type { Group, Matrix4, PerspectiveCamera, Vector3, WebGLRenderer } from 'three'
+import type { GeoPoint, QualityPreset } from './common'
+
+/** Permanent mark of an impact on the terrain. */
+export interface ImpactScar {
+  point: GeoPoint
+  craterDiameterM: number
+  craterDepthM: number
+  rimHeightM: number
+  /** Radius of visibly burned or flattened ground; 0 for none. */
+  scorchRadiusM: number
+  /** Radius of the continuous ejecta blanket; 0 for none. */
+  ejectaRadiusM: number
+}
+
+export interface GlobeApi {
+  readonly renderer: WebGLRenderer
+  readonly camera: PerspectiveCamera
+  /**
+   * Effects add their objects here (world = ECEF metres). Objects in this group are drawn
+   * with correct depth against the terrain and pass through the atmosphere compositing.
+   */
+  readonly effectsRoot: Group
+  readonly canvas: HTMLCanvasElement
+
+  setDate(epochMs: number): void
+  setQuality(preset: QualityPreset): void
+  /** Geodetic point under a screen position, or null when it misses the Earth. */
+  pickGeo(clientX: number, clientY: number): GeoPoint | null
+  geoToWorld(point: GeoPoint, heightM: number, target?: Vector3): Vector3
+  /** ENU frame at the surface point: columns east, north, up; translation = surface point. */
+  enuFrame(point: GeoPoint, target?: Matrix4): Matrix4
+  /** Sun direction in world space, unit vector. */
+  sunDirection(target?: Vector3): Vector3
+  /** Camera move; resolves when the move ends or another move starts. */
+  flyTo(point: GeoPoint, rangeM: number, durationS: number): Promise<void>
+  /** Free camera on or off; off = a director (the caller) controls the camera. */
+  setUserControl(enabled: boolean): void
+  /** Called once per frame before rendering with the real elapsed seconds. */
+  onFrame(callback: (dtS: number) => void): () => void
+  addScar(scar: ImpactScar): string
+  clearScars(): void
+  dispose(): void
+}
