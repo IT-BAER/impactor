@@ -4,3 +4,4 @@ dist/
 .data-cache/
 *.log
 .DS_Store
+public/data/**/*.done.json
