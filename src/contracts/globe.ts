@@ -47,10 +47,11 @@ export interface GlobeApi {
   dispose(): void
 }
 
+/** Called every frame with the solver's current texture; must be cheap. */
 export interface OceanOverlay {
-  /** Float texture, sea surface elevation in metres; layout of the solver grid (row 0 = north). */
+  /** Float texture, eta in metres in the r channel; solver grid layout (row 0 = north), NearestFilter. */
   etaTexture: Texture
-  /** Float texture, running maximum of eta in metres, same layout. */
+  /** Float texture, running maximum of eta in metres in the g channel; may be the same texture. */
   maxEtaTexture: Texture
   bounds: { westDeg: number; southDeg: number; eastDeg: number; northDeg: number }
   /** 'eta' shows the moving wave, 'max' the maximum height reached so far. */
