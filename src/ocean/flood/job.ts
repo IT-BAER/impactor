@@ -1,7 +1,8 @@
 import type { GeoPoint } from '../../contracts/common'
 import type { FloodResult, GeoGrid } from '../../contracts/ocean'
-import { EARTH_RADIUS_M } from '../constants'
-import { breakingDepthM, deepWaterWavelengthM, impactRunupM } from './breaking'
+import { EARTH_RADIUS_M, GRAVITY_M_S2 } from '../constants'
+import { isPeriodic } from '../grid'
+import { breakingDepthM, deepWaterWavelengthM, impactRunupM, iribarren, shoalingCoefficient } from './breaking'
 import { FloodSolver, OPEN_EAST, OPEN_NORTH, OPEN_SOUTH, OPEN_WEST } from './solver'
 
 const DEG = Math.PI / 180
@@ -18,6 +19,10 @@ const PROBE_NEIGHBOURS = 3
 /** Runs per box at most when the run-up is capped, and the accepted run-up error against the cap. */
 const MAX_PASSES = 3
 const RUNUP_TOLERANCE = 0.1
+/** The outer shelf slope is measured on the global grid over the box bounds widened by this on each side (deg). */
+const OUTER_MARGIN_DEG = 2
+/** A shelf narrower than this many global-grid cells is not resolved there (numerical choice): no outer slope. */
+const OUTER_MIN_CELLS = 3
 
 /** Global sea surface at probe points: etaM[step * probes.length + p] at timesS[step] (ascending). */
 export interface FloodForcing {
@@ -33,6 +38,31 @@ export interface FloodForcing {
 export interface FloodWave {
   periodS: number
   deepHeightM: number
+  /** Shelf slope around the box on the global grid (outerShelfSlope); the cap uses the smaller of it and the box slope. */
+  outerSlope?: number
+}
+
+/** Breaking-limited run-up of a box (breaking.ts) and its inputs; capM is Infinity when the slope is unknown. */
+export interface RunupCap {
+  l0M: number
+  breakingDepthM: number
+  boxSlope: number
+  slope: number
+  xi: number
+  capM: number
+}
+
+/** Run-up of one pass: max over flooded land, 95th percentile and median over inundation-limit cells (runupStats). */
+export interface FloodPass {
+  scale: number
+  maxM: number
+  p95M: number
+  medianM: number
+}
+
+export interface FloodRunReport {
+  cap: RunupCap | null
+  passes: FloodPass[]
 }
 
 export interface FloodRunInput {
@@ -88,6 +118,105 @@ export function shelfSlope(g: GeoGrid, sea: Uint8Array, depthM: number): number 
     }
   }
   return area > 0 && shore > 0 ? depthM / (area / shore) : Number.POSITIVE_INFINITY
+}
+
+/**
+ * shelfSlope on the global grid cropped to the box bounds widened by OUTER_MARGIN_DEG, so a shelf that continues past
+ * the box edge counts in full. The crop is clamped to the grid: on a periodic grid it is cut at the grid's seam.
+ * Infinity when the mean shelf width is below OUTER_MIN_CELLS cells of the global grid.
+ */
+export function outerShelfSlope(grid: GeoGrid, bounds: { westDeg: number; southDeg: number; eastDeg: number; northDeg: number }, depthM: number): number {
+  const dLon = (grid.eastDeg - grid.westDeg) / grid.width
+  const dLat = (grid.northDeg - grid.southDeg) / grid.height
+  let west = bounds.westDeg - grid.westDeg
+  if (isPeriodic(grid)) west = ((west % 360) + 360) % 360
+  const span = bounds.eastDeg - bounds.westDeg
+  const clamp = (v: number, n: number) => Math.min(n, Math.max(0, v))
+  const i0 = clamp(Math.floor((west - OUTER_MARGIN_DEG) / dLon + 1e-9), grid.width)
+  const i1 = clamp(Math.ceil((west + span + OUTER_MARGIN_DEG) / dLon - 1e-9), grid.width)
+  const j0 = clamp(Math.floor((grid.northDeg - bounds.northDeg - OUTER_MARGIN_DEG) / dLat + 1e-9), grid.height)
+  const j1 = clamp(Math.ceil((grid.northDeg - bounds.southDeg + OUTER_MARGIN_DEG) / dLat - 1e-9), grid.height)
+  const w = i1 - i0
+  const h = j1 - j0
+  if (w < 1 || h < 1) return Number.POSITIVE_INFINITY
+  const data = new Float32Array(w * h)
+  for (let j = 0; j < h; j++) data.set(grid.data.subarray((j0 + j) * grid.width + i0, (j0 + j) * grid.width + i1), j * w)
+  const crop: GeoGrid = { width: w, height: h, westDeg: grid.westDeg + i0 * dLon, eastDeg: grid.westDeg + i1 * dLon, northDeg: grid.northDeg - j0 * dLat, southDeg: grid.northDeg - j1 * dLat, data }
+  const slope = shelfSlope(crop, seaMask(crop), depthM)
+  const cellM = EARTH_RADIUS_M * DEG * Math.max(dLat, dLon * Math.cos(0.5 * (crop.northDeg + crop.southDeg) * DEG))
+  return depthM / slope >= OUTER_MIN_CELLS * cellM ? slope : Number.POSITIVE_INFINITY
+}
+
+/** Run-up cap of the impact wave on this box: impactRunupM on the smaller of the box and the outer shelf slope. */
+export function runupCap(g: GeoGrid, sea: Uint8Array, wave: FloodWave): RunupCap {
+  const l0M = deepWaterWavelengthM(wave.periodS)
+  const depthM = breakingDepthM(wave.deepHeightM, l0M)
+  const boxSlope = shelfSlope(g, sea, depthM)
+  const slope = Math.min(boxSlope, wave.outerSlope ?? Number.POSITIVE_INFINITY)
+  const known = Number.isFinite(slope)
+  return {
+    l0M,
+    breakingDepthM: depthM,
+    boxSlope,
+    slope,
+    xi: known ? iribarren(slope, wave.deepHeightM, l0M) : Number.POSITIVE_INFINITY,
+    capM: known ? impactRunupM(wave.deepHeightM, l0M, slope) : Number.POSITIVE_INFINITY,
+  }
+}
+
+/**
+ * Deep-water height H0 (crest to trough) of the recorded wave: twice the largest probe crest, linearly de-shoaled at
+ * the probe's still depth. totalM uses eta; incidentM the wave travelling along dir only, eta_in = (eta + sqrt(h/g) u.d)/2
+ * (linear long-wave characteristic; Flather 1976, Blayo & Debreu 2005), so a coast-reflected part does not count.
+ * incidentM = totalM without recorded velocity or direction; probes without a positive finite depth are skipped.
+ */
+export function incidentWaveHeight(forcing: FloodForcing, depthM: ArrayLike<number>, periodS: number, dir: { east: number; north: number } | null): { totalM: number; incidentM: number } {
+  const { probes, timesS, etaM, uEastMS: uE, uNorthMS: uN } = forcing
+  const p = probes.length
+  const split = !!(dir && uE && uN)
+  let total = 0
+  let incident = 0
+  for (let q = 0; q < p; q++) {
+    const h = depthM[q]!
+    if (!(h > 0 && Number.isFinite(h))) continue
+    const ks = shoalingCoefficient(h, periodS)
+    const r = Math.sqrt(h / GRAVITY_M_S2)
+    let crest = 0
+    let crestIn = 0
+    for (let s = 0; s < timesS.length; s++) {
+      const k = s * p + q
+      crest = Math.max(crest, etaM[k]!)
+      if (split) crestIn = Math.max(crestIn, 0.5 * (etaM[k]! + r * (uE![k]! * dir!.east + uN![k]! * dir!.north)))
+    }
+    total = Math.max(total, crest / ks)
+    incident = Math.max(incident, (split ? crestIn : crest) / ks)
+  }
+  return { totalM: 2 * total, incidentM: 2 * incident }
+}
+
+/**
+ * Run-up statistics of the max water surface (bed + max depth) on initially dry cells flooded deeper than
+ * FLOODED_MIN_DEPTH_M: the max over all of them; nearest-rank 95th percentile and median over inundation-limit cells
+ * (those with a dry land 4-neighbour). All 0 when nothing is flooded.
+ */
+export function runupStats(maxDepth: ArrayLike<number>, bedM: ArrayLike<number>, sea: Uint8Array, w: number, h: number): { maxM: number; p95M: number; medianM: number } {
+  const wet = (k: number) => !sea[k] && maxDepth[k]! > FLOODED_MIN_DEPTH_M
+  let maxM = 0
+  const limit: number[] = []
+  for (let j = 0; j < h; j++) {
+    for (let i = 0; i < w; i++) {
+      const k = j * w + i
+      if (!wet(k)) continue
+      const r = bedM[k]! + maxDepth[k]!
+      maxM = Math.max(maxM, r)
+      const dryLand = (n: number) => !sea[n] && !wet(n)
+      if ((i > 0 && dryLand(k - 1)) || (i < w - 1 && dryLand(k + 1)) || (j > 0 && dryLand(k - w)) || (j < h - 1 && dryLand(k + w))) limit.push(r)
+    }
+  }
+  if (!limit.length) return { maxM, p95M: 0, medianM: 0 }
+  limit.sort((a, b) => a - b)
+  const rank = (f: number) => limit[Math.max(0, Math.ceil(f * limit.length) - 1)]!
+  return { maxM, p95M: rank(0.95), medianM: rank(0.5) }
 }
 
 /** Sea = below sea level and 4-connected to the wet boundary ring or to water deeper than SEA_SEED_DEPTH_M. */
@@ -176,7 +305,8 @@ export function waveDirection(forcing: FloodForcing): { east: number; north: num
   return len > 0 ? { east: b / len, north: c / len } : null
 }
 
-export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) => void): FloodResult {
+/** onReport receives the run-up cap and the run-up of every pass once the run is done. */
+export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) => void, onReport?: (report: FloodRunReport) => void): FloodResult {
   const g = input.elevation
   const { width: w, height: h } = g
   const { probes, timesS, etaM, uEastMS, uNorthMS } = input.forcing
@@ -313,18 +443,20 @@ export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) =
   }
 
   // Breaking-limited run-up of the impact wave: above it the forcing is scaled down and rerun, R ~ scale^b with b from
-  // the last two runs (first guess 5/4, Synolakis 1987), until the run-up is within RUNUP_TOLERANCE of the cap.
-  let capM = Number.POSITIVE_INFINITY
-  if (input.wave) {
-    const l0 = deepWaterWavelengthM(input.wave.periodS)
-    const slope = shelfSlope(g, sea, breakingDepthM(input.wave.deepHeightM, l0))
-    if (Number.isFinite(slope)) capM = impactRunupM(input.wave.deepHeightM, l0, slope)
-  }
+  // the last two runs (first guess 5/4, Synolakis 1987), until the max run-up is within RUNUP_TOLERANCE of the cap.
+  const cap = input.wave ? runupCap(g, sea, input.wave) : null
+  const capM = cap ? cap.capM : Number.POSITIVE_INFINITY
   const passes = Number.isFinite(capM) ? MAX_PASSES : 1
   const share = (pass: number) => (f: number) => onProgress?.((pass + f) / passes)
+  const log: FloodPass[] = []
+  const measure = (scale: number) => {
+    const st = runupStats(run.solver.maxDepth, bedM, sea, w, h)
+    log.push({ scale, ...st })
+    return st.maxM
+  }
   let run = simulate(1, share(0))
   let scale = 1
-  let runupM = floodRunupM(run.solver.maxDepth, bedM, sea)
+  let runupM = measure(scale)
   let high: { scale: number; runupM: number } | null = null
   const near = (r: number) => Math.abs(Math.log(r / capM)) <= Math.log(1 + RUNUP_TOLERANCE)
   for (let pass = 1; pass < passes && !near(runupM) && (pass > 1 || runupM > capM); pass++) {
@@ -339,9 +471,10 @@ export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) =
     if (runupM > capM) high = { scale, runupM }
     scale = next
     run = simulate(scale, share(pass))
-    runupM = floodRunupM(run.solver.maxDepth, bedM, sea)
+    runupM = measure(scale)
   }
   onProgress?.(1)
+  onReport?.({ cap, passes: log })
   const { solver, peakForcingM } = run
 
   const depth = new Float32Array(w * h)
@@ -368,11 +501,4 @@ export function runFlood(input: FloodRunInput, onProgress?: (fraction: number) =
     ...(input.people ? { floodedPeople } : {}),
     confidence: 'low',
   }
-}
-
-/** Run-up: highest max water surface (bed + max depth) over initially dry cells flooded deeper than FLOODED_MIN_DEPTH_M. */
-function floodRunupM(maxDepth: ArrayLike<number>, bedM: ArrayLike<number>, sea: Uint8Array): number {
-  let r = 0
-  for (let k = 0; k < sea.length; k++) if (!sea[k] && maxDepth[k]! > FLOODED_MIN_DEPTH_M) r = Math.max(r, bedM[k]! + maxDepth[k]!)
-  return r
 }

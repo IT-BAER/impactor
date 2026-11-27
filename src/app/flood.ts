@@ -2,8 +2,8 @@ import type { FloodJob, FloodResult, GeoGrid, GeoPoint, GlobeApi } from '../cont
 import type { ElevationService } from '../data/elevation'
 import type { GpuWaveSimulation } from '../ocean'
 import type { CalibrationTable } from '../ocean/calibration'
-import { shoalingCoefficient } from '../ocean/flood/breaking'
-import { floodSurfaceM, type FloodRunInput, type FloodWave } from '../ocean/flood/job'
+import { breakingDepthM, deepWaterWavelengthM } from '../ocean/flood/breaking'
+import { floodSurfaceM, incidentWaveHeight, outerShelfSlope, waveDirection, type FloodRunInput, type FloodRunReport, type FloodWave } from '../ocean/flood/job'
 import { cellIndexOf } from '../ocean/grid'
 import type { FloodWorkerReply } from '../ocean/flood/worker'
 import type { CoastProbe } from './coasts'
@@ -79,6 +79,8 @@ interface Candidate {
   state: 'recording' | 'queued' | 'running' | 'done' | 'skipped' | 'failed'
   series: { timesS: Float64Array; etaM: Float32Array; uEastMS?: Float32Array; uNorthMS?: Float32Array } | null
   wave: FloodWave | null
+  /** H0 from the total recorded crest (reflection included), for the run log. */
+  totalHeightM: number
   /** Copy of the fine elevation sent to the worker (its buffer is transferred). */
   bedM: Float32Array | null
 }
@@ -88,7 +90,7 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
   const boxes = floodBoxes(source.grid, coastal, MAX_CANDIDATES, MAX_PROBES_PER_BOX)
   let offset = 0
   const cands: Candidate[] = boxes.map((box) => {
-    const c: Candidate = { box, offset, arrivalS: null, peakM: 0, factors: null, state: 'recording', series: null, wave: null, bedM: null }
+    const c: Candidate = { box, offset, arrivalS: null, peakM: 0, factors: null, state: 'recording', series: null, wave: null, totalHeightM: 0, bedM: null }
     offset += box.probes.length
     return c
   })
@@ -181,17 +183,23 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
     }
   }
 
-  /** Deep-water impact wave of a box: twice the largest calibrated probe crest, linearly de-shoaled at its period. */
+  /**
+   * Deep-water impact wave of a box: H0 of the incident wave over the recorded window (incidentWaveHeight), with the
+   * shelf slope around the box on the global grid.
+   */
   const waveFor = (c: Candidate): FloodWave | null => {
     const periodS = source.calibration?.periodS
-    if (!(periodS && periodS > 0)) return null
-    let a = 0
-    c.box.probes.forEach((q, n) => {
+    if (!(periodS && periodS > 0) || !c.series) return null
+    const depthM = c.box.probes.map((q) => {
       const k = cellIndexOf(source.grid, q)
-      const depth = k < 0 ? 0 : -source.grid.data[k]!
-      if (depth > 0) a = Math.max(a, (rawPeak[c.offset + n]! * c.factors![n]!) / shoalingCoefficient(depth, periodS))
+      return k < 0 ? 0 : -source.grid.data[k]!
     })
-    return a > 0 ? { periodS, deepHeightM: 2 * a } : null
+    const forcing = { probes: c.box.probes, ...c.series }
+    const h0 = incidentWaveHeight(forcing, depthM, periodS, waveDirection(forcing))
+    c.totalHeightM = h0.totalM
+    if (!(h0.incidentM > 0)) return null
+    const outer = outerShelfSlope(source.grid, c.box.bounds, breakingDepthM(h0.incidentM, deepWaterWavelengthM(periodS)))
+    return { periodS, deepHeightM: h0.incidentM, ...(Number.isFinite(outer) ? { outerSlope: outer } : {}) }
   }
 
   const seriesFor = (c: Candidate, startS: number, endS: number) => {
@@ -266,6 +274,18 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
     }
   }
 
+  const logRun = (c: Candidate, r: FloodResult, report: FloodRunReport | undefined) => {
+    const cap = report?.cap
+    const n = (v: number | undefined, d: number) => (v === undefined ? null : Number.isFinite(v) ? Number(v.toFixed(d)) : String(v))
+    console.info('[flood] ' + JSON.stringify({
+      label: c.box.label, periodS: n(c.wave?.periodS, 1), h0TotalM: n(c.totalHeightM, 2), h0M: n(c.wave?.deepHeightM, 2),
+      l0M: n(cap?.l0M, 0), breakingDepthM: n(cap?.breakingDepthM, 1), boxSlope: n(cap?.boxSlope, 5), outerSlope: n(c.wave?.outerSlope, 5),
+      xi: n(cap?.xi, 3), capM: n(cap?.capM, 2), areaKm2: n(r.floodedAreaM2 / 1e6, 1), maxDepthM: n(r.maxDepthM, 1),
+      people: n(r.floodedPeople, 0), peakForcingM: n(r.peakForcingM, 2),
+      passes: report?.passes.map((p) => ({ scale: n(p.scale, 3), maxM: n(p.maxM, 2), p95M: n(p.p95M, 2), medianM: n(p.medianM, 2) })),
+    }))
+  }
+
   const createWorker = () => {
     const w = new Worker(new URL('../ocean/flood/worker.ts', import.meta.url), { type: 'module' })
     w.onmessage = (e: MessageEvent<FloodWorkerReply>) => {
@@ -273,7 +293,10 @@ export function startFlood(globe: GlobeApi, source: FloodWaveSource, elevation: 
       const c = running
       if (!c) return
       if (msg.type === 'progress') percent = Math.round(msg.fraction * 100)
-      else if (msg.type === 'done') finish(c, msg.result)
+      else if (msg.type === 'done') {
+        logRun(c, msg.result, msg.report)
+        finish(c, msg.result)
+      }
       else {
         console.warn('[flood]', c.box.label, msg.message)
         finish(c, null)

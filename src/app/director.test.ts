@@ -70,7 +70,7 @@ function inFrame(r: ImpactResult, lateralM: number, heightM: number, halfWidth =
   return inShot(framingRangeM(r), framingView(r)!, lateralM, heightM, halfWidth)
 }
 
-function inShot(range: number, v: FramingView, lateralM: number, heightM: number, halfWidth = 1, halfHeight = 1): boolean {
+function inShot(range: number, v: FramingView, lateralM: number, heightM: number, halfWidth = 1, halfHeight = 1, aspect = 16 / 9): boolean {
   const p = (-v.pitchDeg * Math.PI) / 180
   const camZ = v.targetHeightM + range * Math.sin(p)
   const d = range * Math.cos(p)
@@ -78,7 +78,7 @@ function inShot(range: number, v: FramingView, lateralM: number, heightM: number
   const depth = d * Math.cos(p) - dz * Math.sin(p)
   const ys = (d * Math.sin(p) + dz * Math.cos(p)) / depth
   const t = Math.tan((22.5 * Math.PI) / 180)
-  return depth > 0 && Math.abs(ys) <= t * halfHeight && Math.abs(lateralM / depth) <= t * (16 / 9) * halfWidth
+  return depth > 0 && Math.abs(ys) <= t * halfHeight && Math.abs(lateralM / depth) <= t * aspect * halfWidth
 }
 
 /** Share of the half width left clear by the side panels (app.css grid 320 px | 1fr | 380 px) at 1366 to 1920 px. */
@@ -134,5 +134,56 @@ describe('postBurstShot', () => {
 
   it('has no second shot for ground impacts', () => {
     expect(postBurstShot(fixtureResult)).toBeNull()
+  })
+})
+
+describe('measured frame', () => {
+  const angle = (35 * Math.PI) / 180
+  const headLat = 4 * 17_000 * Math.cos(angle)
+  const headAlt = 7880 + 4 * 17_000 * Math.sin(angle)
+  const frames = [
+    { aspect: 4 / 3, clearHalfWidth: 0.36, clearHalfHeight: 0.75 },
+    { aspect: 1, clearHalfWidth: 0.25, clearHalfHeight: 0.75 },
+  ]
+
+  it.each(frames)('keeps the launch frame and the post-burst shot inside the clear band of %o', (f) => {
+    const r = caseA()
+    const p = buildSchedule(r, () => null).plume!
+    const end = plumeState(p, p.stabS)
+    const range = framingRangeM(r, f)
+    const view = framingView(r, f)!
+    const inL = (lat: number, h: number, w: number, v: number) => inShot(range, view, lat, h, w, v, f.aspect)
+    expect(inL(headLat, headAlt, f.clearHalfWidth, 1)).toBe(true)
+    expect(inL(1.3 * end.radiusH, end.centerZ, f.clearHalfWidth, 1)).toBe(true)
+    expect(inL(0, 0, 1, f.clearHalfHeight)).toBe(true)
+    expect(inL(0, end.centerZ + 1.3 * end.radiusV, 1, f.clearHalfHeight)).toBe(true)
+    const shot = postBurstShot(r, f)!
+    const inS = (lat: number, h: number, w: number, v: number) => inShot(shot.rangeM, shot.view, lat, h, w, v, f.aspect)
+    expect(inS(1.3 * end.radiusH, end.centerZ, f.clearHalfWidth, 1)).toBe(true)
+    expect(inS(0, 0, 1, f.clearHalfHeight)).toBe(true)
+    expect(inS(0, end.centerZ + 1.3 * end.radiusV, 1, f.clearHalfHeight)).toBe(true)
+  })
+
+  it('frames closer when the whole screen is free', () => {
+    const r = caseA()
+    expect(framingRangeM(r, { aspect: 16 / 9, clearHalfWidth: 1, clearHalfHeight: 1 })).toBeLessThan(framingRangeM(r))
+  })
+
+  it('without a frame keeps the 16:9, 0.45, 0.75 values', () => {
+    const r = caseA()
+    expect(framingRangeM(r)).toBeCloseTo(184906.3456595202, 3)
+    expect(framingView(r)!.targetHeightM).toBeCloseTo(29481.312638839165, 3)
+    expect(postBurstShot(r)!.rangeM).toBeCloseTo(71558.10803358557, 3)
+    expect(framingRangeM(r, { aspect: 16 / 9, clearHalfWidth: 0.45, clearHalfHeight: 0.75 })).toBeCloseTo(framingRangeM(r), 3)
+  })
+
+  it('rejects an invalid frame', () => {
+    const r = caseA()
+    const ok = { aspect: 1.5, clearHalfWidth: 0.5, clearHalfHeight: 0.5 }
+    for (const bad of [{ ...ok, aspect: 0 }, { ...ok, aspect: NaN }, { ...ok, clearHalfWidth: 0 }, { ...ok, clearHalfWidth: 1.1 }, { ...ok, clearHalfHeight: Infinity }, { ...ok, clearHalfHeight: -0.2 }]) {
+      expect(() => framingRangeM(r, bad)).toThrow(RangeError)
+      expect(() => framingView(r, bad)).toThrow(RangeError)
+      expect(() => postBurstShot(r, bad)).toThrow(RangeError)
+    }
   })
 })

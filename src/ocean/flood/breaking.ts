@@ -5,8 +5,6 @@ const G = GRAVITY_M_S2
 export const BREAKER_INDEX = 0.78
 /** Korycansky & Lynett 2007 (GJI 170:1076; LPSC 38 #1227 Fig. 2): R/H0 is constant below this Iribarren number. */
 export const RUNUP_PLATEAU = 0.22
-/** Surging waves do not break above this deep-water Iribarren number (Battjes 1974, Proc. 14th ICCE 466-480). */
-export const SURGING_IRIBARREN = 3.3
 
 function positive(name: string, v: number): void {
   if (!(v > 0) || !Number.isFinite(v)) throw new RangeError(`${name} must be finite and > 0, got ${v}`)
@@ -63,10 +61,11 @@ export function iribarren(slope: number, deepHeightM: number, deepWavelengthM: n
 }
 
 /**
- * Maximum run-up of a breaking impact wave train: R / H0 = max(0.22, xi), s = mean slope shoreward of the breaking
- * point (Korycansky & Lynett 2007, Boussinesq runs with breaking). Infinity for surging (non-breaking) waves.
+ * Maximum run-up of the impact wave train: R / H0 = max(0.22, xi), s = mean slope shoreward of the breaking point
+ * (Korycansky & Lynett 2007, Boussinesq runs with breaking), bounded by the non-breaking run-up on a plane slope of
+ * angle beta, R / H0 = sqrt(pi / (2 beta)) (Miche 1944; Allsop, Franco & Hawkes 1985, HR Wallingford SR1 Eq. 2.1).
  */
 export function impactRunupM(deepHeightM: number, deepWavelengthM: number, slope: number): number {
   const xi = iribarren(slope, deepHeightM, deepWavelengthM)
-  return xi >= SURGING_IRIBARREN ? Number.POSITIVE_INFINITY : deepHeightM * Math.max(RUNUP_PLATEAU, xi)
+  return deepHeightM * Math.min(Math.max(RUNUP_PLATEAU, xi), Math.sqrt(Math.PI / (2 * Math.atan(slope))))
 }

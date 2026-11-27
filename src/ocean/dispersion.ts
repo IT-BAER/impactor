@@ -254,6 +254,8 @@ export interface DispersionCorrection {
 }
 
 const TABLE_POINTS = 12
+/** Midpoint directions over a quarter turn; the crest is smooth and symmetric in the wave direction. */
+const CREST_DIRECTIONS = 4
 
 /** Grid geometry only; the elevation data is not needed. */
 export type GridShape = Pick<GeoGrid, 'width' | 'height' | 'westDeg' | 'southDeg' | 'eastDeg' | 'northDeg'>
@@ -262,11 +264,12 @@ export type GridShape = Pick<GeoGrid, 'width' | 'height' | 'westDeg' | 'southDeg
  * The solver's own initial condition as a spectrum: cavityInitialEta (widening, cell average, smoothing, volume
  * rescaling) on a flat patch of the grid's cells around the source, azimuth-averaged, F(k) = sum (-eta) A J0(k r),
  * cut at the grid Nyquist wavenumber. The cavity is the widened one (time window and peak wavenumber of maxCrest).
- * options use omega = k c; discrete(dt) gives the same with the solver's discrete relation (forward-backward C-grid),
- * averaged over directions: sin(omega dt / 2) = c dt sqrt(sin^2(kx dx / 2) / dx^2 + sin^2(ky dy / 2) / dy^2).
- * maxCrest of this follows the solver's flat-ocean ring-mean crest (dispersion.test.ts, calibration.test.ts).
+ * options use omega = k c. crest(r, dt) is the linear ring-mean crest with the solver's discrete relation (forward-
+ * backward C-grid) sin(omega dt / 2) = c dt sqrt(sin^2(kx dx / 2) / dx^2 + sin^2(ky dy / 2) / dy^2): the mean over wave
+ * directions of the crest along each, since a ring mean of per-cell maxima averages direction-dependent crests.
+ * It follows the solver's flat-ocean ring-mean crest in the linear regime (dispersion.test.ts).
  */
-export function solverReference(source: TsunamiSource, grid: GridShape): { cavity: Cavity; options: WaveOptions; discrete(dtS: number): WaveOptions } {
+export function solverReference(source: TsunamiSource, grid: GridShape): { cavity: Cavity; options: WaveOptions; crest(rM: number, dtS: number): number } {
   const cav: Cavity = { radiusM: source.cavityRadiusM, depthM: source.cavityDepthM }
   if (!(source.waterDepthM > 0 && cav.radiusM > 0 && cav.depthM > 0)) throw new RangeError('water depth and cavity must be positive')
   const dLatDeg = (grid.northDeg - grid.southDeg) / grid.height
@@ -324,20 +327,18 @@ export function solverReference(source: TsunamiSource, grid: GridShape): { cavit
     return table[n]! + (x - n) * (table[n + 1]! - table[n]!)
   }
   const c0 = Math.sqrt(G * source.waterDepthM)
-  const discreteOmega = (dtS: number) => (k: number) => {
-    let s = 0
-    for (let a = 0; a < 16; a++) {
-      const th = ((a + 0.5) * Math.PI) / 32
-      const q = Math.hypot(Math.sin((k * Math.cos(th) * dxM) / 2) / dxM, Math.sin((k * Math.sin(th) * dyM) / 2) / dyM)
-      s += (2 / dtS) * Math.asin(Math.min(1, c0 * dtS * q))
-    }
-    return s / 16
-  }
   const options: WaveOptions = { dispersive: false, kMax, spectrum }
+  const cavity = { radiusM: rW, depthM: cav.depthM * (cav.radiusM / rW) ** 2 }
+  const directionOmega = (dtS: number, th: number) => (k: number) =>
+    (2 / dtS) * Math.asin(Math.min(1, c0 * dtS * Math.hypot(Math.sin((k * Math.cos(th) * dxM) / 2) / dxM, Math.sin((k * Math.sin(th) * dyM) / 2) / dyM)))
   return {
-    cavity: { radiusM: rW, depthM: cav.depthM * (cav.radiusM / rW) ** 2 },
+    cavity,
     options,
-    discrete: (dtS) => ({ ...options, omega: discreteOmega(dtS) }),
+    crest(rM, dtS) {
+      let s = 0
+      for (let a = 0; a < CREST_DIRECTIONS; a++) s += maxCrest(rM, cavity, source.waterDepthM, { ...options, omega: directionOmega(dtS, ((a + 0.5) * Math.PI) / (2 * CREST_DIRECTIONS)) }).etaM
+      return s / CREST_DIRECTIONS
+    },
   }
 }
 

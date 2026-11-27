@@ -24,7 +24,7 @@ export interface CoastReport {
 
 export interface WaveSimulation {
   readonly timeS: number
-  /** Advance to the given time with internally chosen CFL-stable steps. */
+  /** Advance by whole CFL-stable steps up to the given time; timeS stays less than one step behind it. */
   advanceTo(timeS: number): void
   /** Sea surface elevation, same layout as the input grid. */
   readEta(): Float32Array

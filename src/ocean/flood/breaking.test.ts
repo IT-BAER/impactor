@@ -18,8 +18,13 @@ describe('impact-wave breaking and run-up', () => {
     expect(impactRunupM(174, 8800, 0.01)).toBeCloseTo(0.22 * 174, 6)
   })
 
-  it('surging waves (xi >= 3.3, Battjes 1974) do not break: no breaking-limited run-up', () => {
-    expect(impactRunupM(10, 50_000, 0.15)).toBe(Number.POSITIVE_INFINITY)
+  it('non-breaking waves are bounded by Miche (1944): R/H0 = sqrt(pi / (2 beta))', () => {
+    // xi = 0.15 / sqrt(10 / 50 km) = 10.6 (surging); beta = atan 0.15 = 0.14889, sqrt(pi / 0.29778) = 3.2481.
+    expect(impactRunupM(10, 50_000, 0.15) / 10).toBeCloseTo(3.2481, 3)
+    // HR Wallingford SR1 Table 2: cot(alpha) = 3 gives R/H = 2.2; here xi = 0.3333 / sqrt(1e-4) = 33.3.
+    expect(impactRunupM(1, 10_000, 1 / 3)).toBeCloseTo(2.2095, 3)
+    // Below the bound xi still rules: s = 0.05 gives xi = 1.12 < sqrt(pi / (2 atan 0.05)) = 5.61.
+    expect(impactRunupM(17.4, 8800, 0.05) / 17.4).toBeCloseTo(1.1244, 3)
   })
 
   it('breaker height (Komar & Gaughan 1972) and breaking depth (McCowan 0.78)', () => {

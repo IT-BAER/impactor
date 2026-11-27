@@ -22,7 +22,7 @@ import { createResultsPanel } from '../ui/panels/results'
 import { createTimelineBar } from '../ui/panels/timeline'
 import { createTopBar } from '../ui/panels/topbar'
 import { gpuName, initialQuality, QualityGovernor, readStoredQuality, storeQuality } from './autoQuality'
-import { framingRangeM, framingView, postBurstShot, type Shot, simulationWindowS } from './director'
+import { type Frame, framingRangeM, framingView, postBurstShot, simulationWindowS } from './director'
 import { createTargetMarker } from './marker'
 import { startTsunami, type TsunamiRun } from './tsunami'
 import { createPathLine } from './pathLine'
@@ -39,6 +39,13 @@ import { createChallengePanel } from './challengePanel'
 
 const CLICK_SLOP_PX = 5
 const CLICK_MAX_MS = 450
+/** Smallest clear share the framing plans for. */
+const MIN_CLEAR = 0.25
+/** Scale the measured free shares to the director's defaults (0.45 and 0.75 at 1568 x 737). */
+const H_MARGIN = 0.91
+const V_MARGIN = 1
+/** Without panels the event keeps this share of the half frame, so the entry head does not sit at the screen edge. */
+const CINEMATIC_CLEAR = 0.85
 const POPULATION_DEBOUNCE_MS = 300
 /** Zone rings stay hidden while the first real-time minute plays. */
 const RINGS_HIDDEN_UNTIL_S = 60
@@ -357,8 +364,34 @@ export async function startGame(app: HTMLElement): Promise<void> {
       result,
     )
 
-  // Second camera shot after the burst; dropped once the user has moved the camera since launch.
-  let shot: { s: Shot; point: GeoPoint } | null = null
+  // The canvas part free of UI, from the live layout: the panels sit in a CSS grid and fade out in Cinematic mode.
+  // Margins scale the measured shares to the 0.45 and 0.75 the director's defaults use at 1568 x 737 (H_MARGIN, V_MARGIN).
+  function measureFrame(): Frame | undefined {
+    const c = globe.canvas.getBoundingClientRect()
+    if (c.width <= 0 || c.height <= 0) return undefined
+    const aspect = c.width / c.height
+    if (fade.cinematic) return { aspect, clearHalfWidth: CINEMATIC_CLEAR, clearHalfHeight: CINEMATIC_CLEAR }
+    const present = (e: HTMLElement) => {
+      const r = e.getBoundingClientRect()
+      return r.width > 0 && r.height > 0 ? r : null
+    }
+    const l = present(left)
+    const rt = present(right)
+    const t = present(top)
+    const b = present(bottom)
+    const cx = c.left + c.width / 2
+    const cy = c.top + c.height / 2
+    const share = (free: number, half: number, margin: number) => Math.min(1, Math.max(MIN_CLEAR, (free / half) * margin))
+    // Below MIN_CLEAR the panels overlap the event; the frame is not widened further.
+    return {
+      aspect,
+      clearHalfWidth: share(Math.min(l ? cx - l.right : c.width, rt ? rt.left - cx : c.width), c.width / 2, H_MARGIN),
+      clearHalfHeight: share(Math.min(t ? cy - t.bottom : c.height, b ? b.top - cy : c.height), c.height / 2, V_MARGIN),
+    }
+  }
+
+  // Second camera shot after the burst, framed when it fires; dropped once the user has moved the camera since launch.
+  let shot: { result: ImpactResult; point: GeoPoint; atS: number } | null = null
   let cameraTouched = false
   let launchGen = 0
   async function launch(): Promise<void> {
@@ -374,8 +407,15 @@ export async function startGame(app: HTMLElement): Promise<void> {
     const point = target
     stopVisual()
     clock.pause()
-    await globe.flyTo(point, framingRangeM(result), 2.5, framingView(result))
-    if (gen !== launchGen) return
+    // The wave setup (grid, amplitude calibration worker) runs during the fly-to; nothing shows until its first update.
+    const src = result.tsunami && result.scenario.target.waterDepthM > 0 ? result.tsunami : null
+    const waveStart = src ? startTsunami(globe, src, () => elevation.globalGrid()).then((run) => ({ run }), (error: Error) => ({ error })) : null
+    const frame = measureFrame()
+    await globe.flyTo(point, framingRangeM(result, frame), 2.5, framingView(result, frame))
+    if (gen !== launchGen) {
+      void waveStart?.then((w) => 'run' in w && w.run.dispose())
+      return
+    }
     const { startS, endS } = simulationWindowS(result)
     clock.setRange(startS, endS)
     clock.seek(startS)
@@ -395,10 +435,11 @@ export async function startGame(app: HTMLElement): Promise<void> {
     visual = makeVisual(result, point)
     audio = createImpactAudio(ctx, result, (front, tS) => physics.frontRadiusM(result, front, tS))
     audio.setMuted(muted)
-    if (result.tsunami && result.scenario.target.waterDepthM > 0) {
-      const src = result.tsunami
-      startTsunami(globe, src, () => elevation.globalGrid())
-        .then(async (run) => {
+    if (waveStart && src) {
+      waveStart
+        .then(async (w) => {
+          if ('error' in w) throw w.error
+          const run = w.run
           if (gen !== launchGen) return run.dispose()
           tsunami = run
           run.setMode(waveMode)
@@ -416,7 +457,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
     }
     if (!result.validity.inModelRange) showStatus(result.validity.warnings[0] ?? 'This impact is outside the range of the scaling laws.', 9000)
     const s = postBurstShot(result)
-    shot = s ? { s, point } : null
+    shot = s ? { result, point, atS: s.atS } : null
     cameraTouched = false
     clock.play()
   }
@@ -571,10 +612,11 @@ export async function startGame(app: HTMLElement): Promise<void> {
       showStatus(`Frame rate was low, quality set to ${lower}. You can change it in the top bar.`)
     }
     const step = clock.tick(Math.min(dtS, 0.25))
-    if (shot && active && clock.tS >= shot.s.atS) {
-      const { s, point } = shot
+    if (shot && active && clock.tS >= shot.atS) {
+      const { result, point } = shot
       shot = null
-      if (!cameraTouched) void globe.flyTo(point, s.rangeM, s.durationS, s.view)
+      const s = cameraTouched ? null : postBurstShot(result, measureFrame())
+      if (s) void globe.flyTo(point, s.rangeM, s.durationS, s.view)
     }
     if (active) globe.setDate(activeEpochMs + clock.tS * 1000)
     globe.sunDirection(sun)
@@ -651,6 +693,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
   // Dev captures: ?<share state>&autolaunch=1[&seek=<tS>] launches at once and optionally pauses at tS.
   const dev = import.meta.env.DEV ? new URLSearchParams(location.search) : null
   if (import.meta.env.DEV) {
+    if (dev?.get('cinematic') === '1') fade.setCinematic(true)
     Object.assign(window, {
       __impactor: { globe, clock, physics, launch, get current() { return current }, get active() { return active }, get target() { return target }, get flood() { return flood } },
     })

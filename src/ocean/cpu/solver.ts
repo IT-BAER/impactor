@@ -72,11 +72,11 @@ class CpuSimulation implements CpuWaveSimulation {
     this.checkAlive()
     if (!Number.isFinite(timeS)) throw new RangeError('timeS must be finite')
     if (timeS < this.timeS) throw new RangeError(`cannot go back from ${this.timeS} s to ${timeS} s`)
-    while (this.timeS < timeS - 1e-9 * this.dtS) {
-      const h = Math.min(this.dtS, timeS - this.timeS)
-      this.step(h)
-      this.timeS = h === this.dtS ? this.timeS + h : timeS
-      this.stepCount++
+    // Whole steps only: forward-backward stepping with irregular step sizes amplifies grid-scale modes without
+    // bound, so timeS stays up to one step behind a goal that is not on the step grid.
+    while (this.timeS + this.dtS <= timeS + 1e-9 * this.dtS) {
+      this.step(this.dtS)
+      this.timeS = ++this.stepCount * this.dtS
     }
   }
 

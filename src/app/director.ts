@@ -17,17 +17,37 @@ const ENTRY_LEAD_S = 4
 const FRAME_MARGIN = 1.1
 /** Share of the half width left clear by the side panels (app.css grid 320 px | 1fr | 380 px) at 1366 to 1920 px. */
 const CLEAR_HALF_WIDTH = 0.45
-/** Half field of view left clear by the top bar and the timeline (about 0.75 of the half height at 737 to 1200 px). */
-const CLEAR_HALF_FOV_V = Math.atan(0.75 * Math.tan(HALF_FOV_V))
+/** Share of the half height left clear by the top bar and the timeline (about 0.75 at 737 to 1200 px). */
+const CLEAR_HALF_HEIGHT = 0.75
 /** Eased move from the entry frame in to the cloud after an airburst. */
 const POST_BURST_MOVE_S = 4
+
+/** The canvas shape and the shares (0 to 1) of its half width and half height around the centre that are free of UI. */
+export interface Frame {
+  aspect: number
+  clearHalfWidth: number
+  clearHalfHeight: number
+}
+
+const DEFAULT_FRAME: Frame = { aspect: MIN_ASPECT, clearHalfWidth: CLEAR_HALF_WIDTH, clearHalfHeight: CLEAR_HALF_HEIGHT }
+
+function checkFrame(f: Frame): Frame {
+  const share = (x: number) => Number.isFinite(x) && x > 0 && x <= 1
+  if (!Number.isFinite(f.aspect) || f.aspect <= 0 || !share(f.clearHalfWidth) || !share(f.clearHalfHeight)) {
+    throw new RangeError('frame needs aspect > 0 and clear shares in (0, 1]')
+  }
+  return f
+}
+
+/** Half field of view (rad) of the clear part of the height. */
+const clearHalfFov = (f: Frame) => Math.atan(f.clearHalfHeight * Math.tan(HALF_FOV_V))
 
 /**
  * Side frame of an airburst that holds the head ENTRY_LEAD_S before the burst (unless `lead` is false), the ground
  * below the burst and the cloud at the end of its rise (top and width). Lateral extents stay between the side panels.
  * The view looks across the path, so the path's ground distance is the lateral extent of the frame.
  */
-function airburstFrame(result: ImpactResult, pitchDeg: number, lead = true): { rangeM: number; zHi: number } {
+function airburstFrame(result: ImpactResult, pitchDeg: number, frame: Frame, lead = true): { rangeM: number; zHi: number } {
   const burst = result.entry.airburstAltitudeM?.value ?? 0
   let zHi = burst
   let xHi = 0
@@ -49,19 +69,21 @@ function airburstFrame(result: ImpactResult, pitchDeg: number, lead = true): { r
   // Ground a little above the bottom edge.
   const zLo = -0.05 * zHi
   const p = -pitchDeg * DEG
-  const up = Math.tan(CLEAR_HALF_FOV_V - p)
-  const down = Math.tan(CLEAR_HALF_FOV_V + p)
+  const fov = clearHalfFov(frame)
+  const up = Math.tan(fov - p)
+  const down = Math.tan(fov + p)
   // On the target vertical the frame spans R cos p (up + down); the lateral half width at the target is R tan h.
   const rangeV = (zHi - zLo) / (Math.cos(p) * (up + down))
-  const rangeL = xHi / (Math.tan(HALF_FOV_V) * MIN_ASPECT * CLEAR_HALF_WIDTH)
+  const rangeL = xHi / (Math.tan(HALF_FOV_V) * frame.aspect * frame.clearHalfWidth)
   const rangeM = Math.max(rangeV, rangeL, 4 * burst)
   return { rangeM, zHi }
 }
 
 /** Look-at height that centres the height band [zLo, zHi] above the target in a frame of range R and pitch p (rad, down). */
-function centredTarget(zLo: number, zHi: number, rangeM: number, p: number): number {
-  const up = Math.tan(CLEAR_HALF_FOV_V - p)
-  const down = Math.tan(CLEAR_HALF_FOV_V + p)
+function centredTarget(zLo: number, zHi: number, rangeM: number, p: number, frame: Frame): number {
+  const fov = clearHalfFov(frame)
+  const up = Math.tan(fov - p)
+  const down = Math.tan(fov + p)
   return 0.5 * (zLo + zHi) - rangeM * Math.sin(p) - 0.5 * rangeM * Math.cos(p) * (up - down)
 }
 
@@ -75,14 +97,15 @@ function isAirburst(result: ImpactResult): boolean {
 }
 
 /** Camera distance from the target that frames the main visible event of this result. */
-export function framingRangeM(result: ImpactResult): number {
+export function framingRangeM(result: ImpactResult, frame: Frame = DEFAULT_FRAME): number {
+  checkFrame(frame)
   if (result.regime === 'planetScale') return PLANET_RANGE_M
   const angle = (clamp(result.scenario.entry.angleDeg, 5, 90) * Math.PI) / 180
   // Ground track of the last 30 km of the entry, so the trail is in view before the burst.
   const trailM = Math.min(30e3 / Math.tan(angle), 150e3)
   let eventM: number
   if (isAirburst(result)) {
-    eventM = airburstFrame(result, -15).rangeM
+    eventM = airburstFrame(result, -15, frame).rangeM
   } else if (result.regime === 'burnup') {
     const last = result.entry.profile[result.entry.profile.length - 1]
     eventM = 3 * (last?.altitudeM ?? ENTRY_TOP_M / 2)
@@ -109,16 +132,17 @@ export interface FramingView {
 }
 
 /** Side view across the entry path, looking slightly down at the main event; planet scale looks straight down. */
-export function framingView(result: ImpactResult): FramingView | undefined {
+export function framingView(result: ImpactResult, frame: Frame = DEFAULT_FRAME): FramingView | undefined {
+  checkFrame(frame)
   if (result.regime === 'planetScale') return undefined
-  const range = framingRangeM(result)
+  const range = framingRangeM(result, frame)
   const fireball = result.fireball?.radiusM.value ?? 0
   const pitchDeg = sidePitchDeg(range)
   let targetHeightM = Math.min(0.3 * fireball, 20e3)
   if (isAirburst(result)) {
     // Centre the airburst band for the range actually used (a shallow trail or a steeper pitch can change it).
-    const { zHi } = airburstFrame(result, pitchDeg)
-    targetHeightM = centredTarget(-0.05 * zHi, zHi, range, -pitchDeg * DEG)
+    const { zHi } = airburstFrame(result, pitchDeg, frame)
+    targetHeightM = centredTarget(-0.05 * zHi, zHi, range, -pitchDeg * DEG, frame)
   }
   return { headingDeg: (result.scenario.entry.azimuthDeg + 90) % 360, pitchDeg, targetHeightM }
 }
@@ -135,17 +159,18 @@ export interface Shot {
  * Second shot of an airburst: once the head is gone, an eased move in to the cloud frame (ground below the burst,
  * cloud top and width at the end of its rise). Ground impacts keep the launch frame.
  */
-export function postBurstShot(result: ImpactResult): Shot | null {
+export function postBurstShot(result: ImpactResult, frame: Frame = DEFAULT_FRAME): Shot | null {
+  checkFrame(frame)
   if (!isAirburst(result)) return null
-  const rangeM = clamp(airburstFrame(result, sidePitchDeg(0), false).rangeM, MIN_RANGE_M, MAX_RANGE_M)
+  const rangeM = clamp(airburstFrame(result, sidePitchDeg(0), frame, false).rangeM, MIN_RANGE_M, MAX_RANGE_M)
   const pitchDeg = sidePitchDeg(rangeM)
-  const { zHi } = airburstFrame(result, pitchDeg, false)
+  const { zHi } = airburstFrame(result, pitchDeg, frame, false)
   const atS = Math.max(0, result.entry.profile[result.entry.profile.length - 1]?.tS ?? 0)
   return {
     atS,
     durationS: POST_BURST_MOVE_S,
     rangeM,
-    view: { headingDeg: (result.scenario.entry.azimuthDeg + 90) % 360, pitchDeg, targetHeightM: centredTarget(-0.05 * zHi, zHi, rangeM, -pitchDeg * DEG) },
+    view: { headingDeg: (result.scenario.entry.azimuthDeg + 90) % 360, pitchDeg, targetHeightM: centredTarget(-0.05 * zHi, zHi, rangeM, -pitchDeg * DEG, frame) },
   }
 }
 

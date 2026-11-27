@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { GeoGrid } from '../../contracts/ocean'
 import { EARTH_RADIUS_M } from '../constants'
-import { breakingDepthM, deepWaterWavelengthM, impactRunupM } from './breaking'
-import { floodSurfaceM, runFlood, seaMask, shelfSlope, waveDirection } from './job'
+import { breakingDepthM, deepWaterWavelengthM, impactRunupM, shoalingCoefficient } from './breaking'
+import { floodSurfaceM, incidentWaveHeight, outerShelfSlope, runFlood, runupCap, runupStats, seaMask, shelfSlope, waveDirection } from './job'
 
 // 60 x 40 cells of 30" at 36 N: sea 30 m deep in the west, beach 1:300 rising to +20 m, a closed hollow inland.
 function coast(): GeoGrid {
@@ -110,6 +110,101 @@ describe('flood job', () => {
     // A huge deep-water wave on this beach is not limited below the free run-up.
     const big = runFlood({ id: 'b', elevation: grid, forcing: forcing(6), startS: 900, endS: 2800, wave: { periodS: 179, deepHeightM: 1000 } })
     expect(big.floodedAreaM2).toBe(free.floodedAreaM2)
+  })
+
+  it('runupCap uses the gentler of the box slope and the outer (global-grid) slope', () => {
+    const grid = coast()
+    const sea = seaMask(grid)
+    const wave = { periodS: 179, deepHeightM: 4 }
+    const l0 = deepWaterWavelengthM(wave.periodS)
+    const db = breakingDepthM(wave.deepHeightM, l0)
+    const box = runupCap(grid, sea, wave)
+    expect(box.capM).toBeCloseTo(impactRunupM(4, l0, shelfSlope(grid, sea, db)), 9)
+    // Coarse grid of 1/12 deg cells: the shelf runs 9 columns (2..18 m deep) past the box; d_b = 18.95 m.
+    const cell = 1 / 12
+    const gw = 78
+    const gh = 76
+    const data = new Float32Array(gw * gh)
+    for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) data[j * gw + i] = i < 50 ? -Math.min(3000, 2 * (50 - i)) : 10
+    const global = { width: gw, height: gh, westDeg: -12, southDeg: 33, eastDeg: -12 + gw * cell, northDeg: 33 + gh * cell, data }
+    const outer = outerShelfSlope(global, grid, db)
+    // Crop -11..-6.5 E, 34..38.333 N: rows 12..63 of the global grid; mean width 9 dx.
+    let dx = 0
+    for (let j = 12; j < 64; j++) dx += EARTH_RADIUS_M * Math.cos(((33 + (gh - j - 0.5) * cell) * Math.PI) / 180) * ((cell * Math.PI) / 180)
+    expect(outer).toBeCloseTo(db / (9 * (dx / 52)), 9)
+    const capped = runupCap(grid, sea, { ...wave, outerSlope: outer })
+    expect(capped.slope).toBe(outer)
+    // xi = 2.9e-4 / sqrt(4 / 50 km) = 0.03: the 0.22 plateau.
+    expect(capped.capM).toBeCloseTo(0.22 * 4, 9)
+    expect(capped.capM).toBeLessThan(box.capM)
+    // A shelf invisible on the coarse grid (Infinity) leaves the box value.
+    expect(runupCap(grid, sea, { ...wave, outerSlope: Number.POSITIVE_INFINITY }).capM).toBe(box.capM)
+    // A shelf one coarse cell wide (10 m, then 20 m deep) is not resolved there: no outer slope.
+    const narrow = { ...global, data: data.map((_, n) => (n % gw < 50 ? -Math.min(3000, 10 * (50 - (n % gw))) : 10)) }
+    expect(outerShelfSlope(narrow, grid, db)).toBe(Number.POSITIVE_INFINITY)
+  })
+
+  it('runupStats: max over flooded land; median and 95th percentile over inundation-limit cells', () => {
+    // Row 0: sea, surface 4, surface 6, dry; row 1: sea, surface 3, dry, dry. Limit cells: 6 and 3.
+    const bed = Float64Array.from([-5, 1, 2, 9, -5, 1, 9, 9])
+    const depth = Float64Array.from([7, 3, 4, 0, 7, 2, 0, 0])
+    const sea = Uint8Array.from([1, 0, 0, 0, 1, 0, 0, 0])
+    expect(runupStats(depth, bed, sea, 4, 2)).toEqual({ maxM: 6, p95M: 6, medianM: 3 })
+    expect(runupStats(new Float64Array(8), bed, sea, 4, 2)).toEqual({ maxM: 0, p95M: 0, medianM: 0 })
+  })
+
+  describe('incidentWaveHeight', () => {
+    const g = 9.80665
+    const h = 4000
+    const periodS = 600
+    const a = 1
+    const c = Math.sqrt(g * h)
+    const k = (2 * Math.PI) / (c * periodS)
+    const w = (2 * Math.PI) / periodS
+    const probes = [0, 1, 2, 3].map((n) => ({ latDeg: 0, lonDeg: (n * c * periodS) / 8 / 111195 }))
+    const xs = [0, 1, 2, 3].map((n) => (n * c * periodS) / 8)
+    const timesS = new Float64Array(241).map((_, s) => 5 * s)
+    // eta and u of incident + reflected waves of amplitude a and r a, travelling east and west.
+    const field = (r: number) => {
+      const etaM = new Float32Array(timesS.length * 4)
+      const uEastMS = new Float32Array(timesS.length * 4)
+      const uNorthMS = new Float32Array(timesS.length * 4)
+      timesS.forEach((t, s) => xs.forEach((x, q) => {
+        const inc = a * Math.cos(k * x - w * t)
+        const ref = r * a * Math.cos(k * x + w * t)
+        etaM[s * 4 + q] = inc + ref
+        uEastMS[s * 4 + q] = Math.sqrt(g / h) * (inc - ref)
+      }))
+      return { probes, timesS, etaM, uEastMS, uNorthMS }
+    }
+    const depth = [h, h, h, h]
+    const east = { east: 1, north: 0 }
+    const ks = shoalingCoefficient(h, periodS)
+
+    it('a standing wave (incident + equal reflected) gives H0 = 2 a, not 4 a', () => {
+      const r = incidentWaveHeight(field(1), depth, periodS, east)
+      expect(r.totalM).toBeCloseTo((4 * a) / ks, 3)
+      expect(Math.abs(r.incidentM / ((2 * a) / ks) - 1)).toBeLessThan(0.05)
+    })
+
+    it('a purely incident wave gives the total-crest H0', () => {
+      const r = incidentWaveHeight(field(0), depth, periodS, east)
+      expect(r.totalM).toBeCloseTo((2 * a) / ks, 3)
+      expect(r.incidentM).toBeCloseTo(r.totalM, 6)
+    })
+
+    it('falls back to the total crest without velocity or direction; skips dry or unknown probes', () => {
+      const f = field(1)
+      const total = incidentWaveHeight(f, depth, periodS, east).totalM
+      expect(incidentWaveHeight({ probes, timesS, etaM: f.etaM }, depth, periodS, east).incidentM).toBe(total)
+      expect(incidentWaveHeight(f, depth, periodS, null).incidentM).toBe(total)
+      // Probe 0 (the antinode, crest 2 a) on a dry or unknown cell: the others still see the incident wave.
+      const dry = incidentWaveHeight(f, [0, h, h, h], periodS, east)
+      expect(dry.totalM).toBeLessThan(total)
+      expect(Math.abs(dry.incidentM / ((2 * a) / ks) - 1)).toBeLessThan(0.05)
+      expect(incidentWaveHeight(f, [Number.NaN, h, h, h], periodS, east)).toEqual(dry)
+      expect(incidentWaveHeight(f, [0, 0, 0, 0], periodS, east)).toEqual({ totalM: 0, incidentM: 0 })
+    })
   })
 
   it('rejects a recorded velocity series of the wrong size', () => {

@@ -144,6 +144,29 @@ describe('CPU shallow-water solver', () => {
     expect(maxRatio).toBeLessThan(1.05)
   }, 60_000)
 
+  it('stays bounded when advanced to frame-clock times that are not multiples of the step', () => {
+    let seed = 777
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      return seed / 2 ** 32
+    }
+    const grid = makeGrid(96, 48, { westDeg: 0, eastDeg: 4, southDeg: 10, northDeg: 12 }, () => -4000 - 1000 * rand())
+    const sim = createCpuWaveSolverFactory().create(grid, makeSource(11, 2, 15_000, 300, 4000), { arrivalThresholdM: 0.05, manningN: 0 })
+    const e0 = sim.energyM5S2()
+    let maxRatio = 0
+    let t = 0
+    while (t < 3000 * sim.dtS) {
+      t += sim.dtS * (0.05 + 0.9 * rand())
+      sim.advanceTo(t)
+      maxRatio = Math.max(maxRatio, sim.energyM5S2() / e0)
+    }
+    for (const e of sim.readEta()) expect(Number.isFinite(e)).toBe(true)
+    // Whole-step runs of this case peak at 1.11 (initial adjustment) and then radiate out through the open edges.
+    expect(maxRatio).toBeLessThan(1.5)
+    expect(sim.timeS).toBeLessThanOrEqual(t)
+    expect(t - sim.timeS).toBeLessThan(sim.dtS)
+  }, 60_000)
+
   it('reports arrival within one time step of (d - source radius) / sqrt(g h)', () => {
     const depthM = 4000
     const grid = makeGrid(240, 240, { westDeg: 0, eastDeg: 4.8, southDeg: -2.4, northDeg: 2.4 }, () => -depthM)

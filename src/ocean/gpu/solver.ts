@@ -243,11 +243,10 @@ class GpuSimulation implements GpuWaveSimulation {
     if (!Number.isFinite(timeS)) throw new RangeError('timeS must be finite')
     if (timeS < this.timeS) throw new RangeError(`cannot go back from ${this.timeS} s to ${timeS} s`)
     this.withRenderer(() => {
-      while (this.timeS < timeS - 1e-9 * this.dtS) {
-        const h = Math.min(this.dtS, timeS - this.timeS)
-        this.step(h)
-        this.timeS = h === this.dtS ? this.timeS + h : timeS
-        this.stepCount++
+      // Whole steps only, as in the CPU solver: irregular step sizes make the forward-backward scheme unstable.
+      while (this.timeS + this.dtS <= timeS + 1e-9 * this.dtS) {
+        this.step(this.dtS)
+        this.timeS = ++this.stepCount * this.dtS
         if (this.gather) this.gatherRow()
       }
       this.renderDisplay()

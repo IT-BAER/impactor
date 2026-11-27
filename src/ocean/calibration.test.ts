@@ -4,6 +4,7 @@ import { createCpuWaveSolverFactory } from './cpu/solver'
 import { makeGrid, makeSource } from './testGrids'
 import { collapseWaveAmplitude, rimWaveAmplitude, tsunamiArrivalS } from '../physics/water'
 import { greatCircleDistanceM } from './grid'
+import { physics } from '../physics'
 
 /** Azimuth-mean crest of the CPU solver (same scheme as the GPU) on a flat ocean, on rings at distance r. */
 function solverCrests(cell: number, bounds: { westDeg: number; eastDeg: number; southDeg: number; northDeg: number }, lat: number, lon: number, rKm: number[], tS: number) {
@@ -44,21 +45,21 @@ function azimuthSpread(run: ReturnType<typeof solverCrests>, table: ReturnType<t
 }
 
 describe('amplitude calibration to Collins et al. 2013 errata Eqs. 11-12', () => {
-  it('corrected flat-ocean crest matches the rim-wave law at 300 and 900 km (1/15 deg grid) within 10 %, all azimuths within 5 %', () => {
+  it('corrected flat-ocean crest matches the rim-wave law at 300 and 900 km (1/15 deg grid) within 5 %, all azimuths within 5 %', () => {
     const run = solverCrests(1 / 15, { westDeg: -33, eastDeg: -7, southDeg: 27, northDeg: 45 }, 36, -20, [300, 900], 5300)
     const table = calibrationTable(run.source, run.grid)
     for (const c of run.crests) {
       const law = rimWaveAmplitude(2 * run.source.cavityRadiusM, 4000, c.rM)!
-      expect(Math.abs((c.etaM * factorAt(table, c.rM)) / law - 1)).toBeLessThan(0.1)
+      expect(Math.abs((c.etaM * factorAt(table, c.rM)) / law - 1)).toBeLessThan(0.05)
       expect(azimuthSpread(run, table, c.rM)).toBeLessThan(0.05)
     }
   }, 120_000)
 
-  it('corrected flat-ocean crest matches the rim-wave law at 2000 km (1/5 deg grid) within 10 %, all azimuths within 5 %', () => {
+  it('corrected flat-ocean crest matches the rim-wave law at 2000 km (1/5 deg grid) within 5 %, all azimuths within 5 %', () => {
     const run = solverCrests(1 / 5, { westDeg: -21, eastDeg: 21, southDeg: -21, northDeg: 21 }, 0, 0, [2000], 12_400)
     const table = calibrationTable(run.source, run.grid)
     const law = rimWaveAmplitude(2 * run.source.cavityRadiusM, 4000, run.crests[0]!.rM)!
-    expect(Math.abs((run.crests[0]!.etaM * factorAt(table, run.crests[0]!.rM)) / law - 1)).toBeLessThan(0.1)
+    expect(Math.abs((run.crests[0]!.etaM * factorAt(table, run.crests[0]!.rM)) / law - 1)).toBeLessThan(0.05)
     expect(azimuthSpread(run, table, 2000_000)).toBeLessThan(0.05)
   }, 120_000)
 
@@ -96,6 +97,18 @@ describe('amplitude calibration to Collins et al. 2013 errata Eqs. 11-12', () =>
       expect(Math.abs(t / (r / Math.sqrt(9.80665 * 4000)) - 1)).toBeLessThan(0.05)
     })
   }, 120_000)
+
+  it('proof case (app grid shape 732x366 at 1/15 deg, 5243 m): factors and arrival delay stay within 0.5 %', () => {
+    const source = physics.computeImpact({
+      impactor: { diameterM: 1000, densityKgM3: 3000 },
+      entry: { velocityMS: 20000, angleDeg: 45, azimuthDeg: 0 },
+      target: { point: { latDeg: 36, lonDeg: -20 }, rock: 'sedimentary', waterDepthM: 5243 },
+    }).tsunami!
+    const table = calibrationTable(source, { width: 732, height: 366, westDeg: -44.4, eastDeg: 4.4, southDeg: 23.8, northDeg: 48.2 })
+    const pinned = [3.4665, 3.10353, 2.77762, 2.48369, 2.22193, 1.98901, 1.77819, 1.58859, 1.41439, 1.25284, 1.10456, 0.96741, 0.84378, 0.73622, 0.64605, 0.57386]
+    table.factor.forEach((f, i) => expect(Math.abs(f / pinned[i]! - 1)).toBeLessThan(0.005))
+    expect(Math.abs(table.arrivalDelayS / 408.238 - 1)).toBeLessThan(0.005)
+  }, 60_000)
 
   it('rim wave governs: the collapse wave (Eqs. 13-15) never exceeds it, so max(rim, collapse) = rim', () => {
     for (const D of [500, 5000, 18077, 60000]) {
