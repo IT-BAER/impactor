@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { GeoGrid } from '../../contracts/ocean'
 import { EARTH_RADIUS_M } from '../constants'
 import { breakingDepthM, deepWaterWavelengthM, impactRunupM, shoalingCoefficient } from './breaking'
-import { floodSurfaceM, incidentWaveHeight, outerShelfSlope, runFlood, runupCap, runupStats, seaMask, shelfSlope, waveDirection } from './job'
+import { floodSurfaceM, incidentWaveHeight, outerShelfSlope, runFlood, runupCap, runupStats, seaMask, shelfSlope, spreadingToCoast, waveDirection } from './job'
 
 // 60 x 40 cells of 30" at 36 N: sea 30 m deep in the west, beach 1:300 rising to +20 m, a closed hollow inland.
 function coast(): GeoGrid {
@@ -144,6 +144,23 @@ describe('flood job', () => {
     expect(outerShelfSlope(narrow, grid, db)).toBe(Number.POSITIVE_INFINITY)
   })
 
+  it('outer shelf slope of a box across the seam of a periodic grid equals the same coast away from the seam', () => {
+    // 1 degree cells, 180 W to 180 E: a shelf 20 m deeper per cell west of a land strip whose west shore is column c0.
+    const world = (c0: number): GeoGrid => {
+      const data = new Float32Array(360 * 40)
+      for (let n = 0; n < data.length; n++) {
+        const d = (((c0 - (n % 360)) % 360) + 360) % 360
+        data[n] = d === 0 || d > 350 ? 10 : -Math.min(3000, 20 * d)
+      }
+      return { width: 360, height: 40, westDeg: -180, eastDeg: 180, southDeg: -20, northDeg: 20, data }
+    }
+    const inside = outerShelfSlope(world(100), { westDeg: -86, eastDeg: -78, southDeg: -10, northDeg: 10 }, 100)
+    expect(Number.isFinite(inside)).toBe(true)
+    // Shore on the seam: the shelf lies in the last columns, the land in the first.
+    expect(outerShelfSlope(world(0), { westDeg: 174, eastDeg: 182, southDeg: -10, northDeg: 10 }, 100)).toBeCloseTo(inside, 12)
+    expect(outerShelfSlope(world(2), { westDeg: 176, eastDeg: 184, southDeg: -10, northDeg: 10 }, 100)).toBeCloseTo(inside, 12)
+  })
+
   it('runupStats: max over flooded land; median and 95th percentile over inundation-limit cells', () => {
     // Row 0: sea, surface 4, surface 6, dry; row 1: sea, surface 3, dry, dry. Limit cells: 6 and 3.
     const bed = Float64Array.from([-5, 1, 2, 9, -5, 1, 9, 9])
@@ -204,6 +221,51 @@ describe('flood job', () => {
       expect(Math.abs(dry.incidentM / ((2 * a) / ks) - 1)).toBeLessThan(0.05)
       expect(incidentWaveHeight(f, [Number.NaN, h, h, h], periodS, east)).toEqual(dry)
       expect(incidentWaveHeight(f, [0, 0, 0, 0], periodS, east)).toEqual({ totalM: 0, incidentM: 0 })
+    })
+
+    it('measures crest to the deeper neighbouring trough, not twice the crest', () => {
+      // Crest 3 at t = 400 s, trough -1.5 right after it, then a second wave (crest 1, trough -2.7) that does not count.
+      const pulse = (t: number, t0: number) => Math.exp(-(((t - t0) / 30) ** 2))
+      const etaM = Float32Array.from(timesS, (t) => 3 * pulse(t, 400) - 1.5 * pulse(t, 520) + pulse(t, 700) - 2.7 * pulse(t, 820))
+      const r = incidentWaveHeight({ probes: [probes[0]!], timesS, etaM }, [h], periodS, null)
+      expect(Math.abs(r.totalM / (4.5 / ks) - 1)).toBeLessThan(0.01)
+      expect(r.incidentM).toBe(r.totalM)
+      // A crest with no trough on either side: the height is the crest alone.
+      const lone = incidentWaveHeight({ probes: [probes[0]!], timesS, etaM: Float32Array.from(timesS, (t) => 3 * pulse(t, 400)) }, [h], periodS, null)
+      expect(Math.abs(lone.totalM / (3 / ks) - 1)).toBeLessThan(0.01)
+    })
+
+    it('scales each probe by its spreading factor before taking the largest', () => {
+      const f = field(0)
+      const full = incidentWaveHeight(f, depth, periodS, east)
+      const half = incidentWaveHeight(f, depth, periodS, east, [0.5, 0.5, 0.5, 0.5])
+      expect(half.totalM).toBeCloseTo(0.5 * full.totalM, 6)
+      expect(half.incidentM).toBeCloseTo(0.5 * full.incidentM, 6)
+      const mixed = incidentWaveHeight(f, depth, periodS, east, [0.5, 0.8, 0.6, 0.1])
+      expect(Math.abs(mixed.incidentM / (0.8 * full.incidentM) - 1)).toBeLessThan(0.02)
+    })
+  })
+
+  describe('spreadingToCoast', () => {
+    // 1 degree cells on the equator, 0 to 20 E: sea 4000 m deep, land from 12 E on.
+    const land = (from: number): GeoGrid => {
+      const data = new Float32Array(20 * 4).map((_, n) => (n % 20 >= from ? 50 : -4000))
+      return { width: 20, height: 4, westDeg: 0, eastDeg: 20, southDeg: -2, northDeg: 2, data }
+    }
+    const bounds = { westDeg: 6, eastDeg: 16, southDeg: -2, northDeg: 2 }
+    const center = { latDeg: 0.5, lonDeg: 0.5 }
+
+    it('is the probe distance over the distance to the nearest land in the box, never above 1', () => {
+      const probes = [{ latDeg: 0.5, lonDeg: 6.5 }, { latDeg: 0.5, lonDeg: 9.5 }, { latDeg: 0.5, lonDeg: 14.5 }]
+      // Nearest land cell centre: 12.5 E on the same row, 12 degrees from the centre.
+      const f = spreadingToCoast(land(12), bounds, center, probes)
+      expect(f[0]).toBeCloseTo(6 / 12, 3)
+      expect(f[1]).toBeCloseTo(9 / 12, 3)
+      expect(f[2]).toBe(1)
+    })
+
+    it('is 1 when the box holds no land on the grid', () => {
+      expect(spreadingToCoast(land(18), bounds, center, [{ latDeg: 0.5, lonDeg: 6.5 }])).toEqual([1])
     })
   })
 

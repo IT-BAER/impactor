@@ -16,6 +16,8 @@ export interface TsunamiRun {
   readonly simTimeS: number
   /** Solver grid (elevation, negative = sea). */
   readonly grid: GeoGrid
+  /** Impact point. */
+  readonly center: GeoPoint
   /** Current GPU simulation; replaced when the clock goes back. */
   readonly sim: GpuWaveSimulation
   /** One GPU readback per call; keep the call rate low. */
@@ -91,6 +93,7 @@ export async function startTsunami(globe: GlobeApi, source: TsunamiSource, globa
       return sim.timeS
     },
     grid,
+    center: source.center,
     get sim() {
       return sim
     },

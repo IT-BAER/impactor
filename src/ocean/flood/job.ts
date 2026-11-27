@@ -1,7 +1,7 @@
 import type { GeoPoint } from '../../contracts/common'
 import type { FloodResult, GeoGrid } from '../../contracts/ocean'
 import { EARTH_RADIUS_M, GRAVITY_M_S2 } from '../constants'
-import { isPeriodic } from '../grid'
+import { greatCircleDistanceM, isPeriodic } from '../grid'
 import { breakingDepthM, deepWaterWavelengthM, impactRunupM, iribarren, shoalingCoefficient } from './breaking'
 import { FloodSolver, OPEN_EAST, OPEN_NORTH, OPEN_SOUTH, OPEN_WEST } from './solver'
 
@@ -122,25 +122,31 @@ export function shelfSlope(g: GeoGrid, sea: Uint8Array, depthM: number): number 
 
 /**
  * shelfSlope on the global grid cropped to the box bounds widened by OUTER_MARGIN_DEG, so a shelf that continues past
- * the box edge counts in full. The crop is clamped to the grid: on a periodic grid it is cut at the grid's seam.
+ * the box edge counts in full. The crop is clamped to the grid; on a periodic grid it wraps around the seam.
  * Infinity when the mean shelf width is below OUTER_MIN_CELLS cells of the global grid.
  */
 export function outerShelfSlope(grid: GeoGrid, bounds: { westDeg: number; southDeg: number; eastDeg: number; northDeg: number }, depthM: number): number {
   const dLon = (grid.eastDeg - grid.westDeg) / grid.width
   const dLat = (grid.northDeg - grid.southDeg) / grid.height
+  const periodic = isPeriodic(grid)
   let west = bounds.westDeg - grid.westDeg
-  if (isPeriodic(grid)) west = ((west % 360) + 360) % 360
+  if (periodic) west = ((west % 360) + 360) % 360
   const span = bounds.eastDeg - bounds.westDeg
   const clamp = (v: number, n: number) => Math.min(n, Math.max(0, v))
-  const i0 = clamp(Math.floor((west - OUTER_MARGIN_DEG) / dLon + 1e-9), grid.width)
-  const i1 = clamp(Math.ceil((west + span + OUTER_MARGIN_DEG) / dLon - 1e-9), grid.width)
+  let i0 = Math.floor((west - OUTER_MARGIN_DEG) / dLon + 1e-9)
+  let i1 = Math.ceil((west + span + OUTER_MARGIN_DEG) / dLon - 1e-9)
+  if (periodic) i1 = Math.min(i1, i0 + grid.width)
+  else {
+    i0 = clamp(i0, grid.width)
+    i1 = clamp(i1, grid.width)
+  }
   const j0 = clamp(Math.floor((grid.northDeg - bounds.northDeg - OUTER_MARGIN_DEG) / dLat + 1e-9), grid.height)
   const j1 = clamp(Math.ceil((grid.northDeg - bounds.southDeg + OUTER_MARGIN_DEG) / dLat - 1e-9), grid.height)
   const w = i1 - i0
   const h = j1 - j0
   if (w < 1 || h < 1) return Number.POSITIVE_INFINITY
   const data = new Float32Array(w * h)
-  for (let j = 0; j < h; j++) data.set(grid.data.subarray((j0 + j) * grid.width + i0, (j0 + j) * grid.width + i1), j * w)
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) data[j * w + i] = grid.data[(j0 + j) * grid.width + ((((i0 + i) % grid.width) + grid.width) % grid.width)]!
   const crop: GeoGrid = { width: w, height: h, westDeg: grid.westDeg + i0 * dLon, eastDeg: grid.westDeg + i1 * dLon, northDeg: grid.northDeg - j0 * dLat, southDeg: grid.northDeg - j1 * dLat, data }
   const slope = shelfSlope(crop, seaMask(crop), depthM)
   const cellM = EARTH_RADIUS_M * DEG * Math.max(dLat, dLon * Math.cos(0.5 * (crop.northDeg + crop.southDeg) * DEG))
@@ -165,33 +171,71 @@ export function runupCap(g: GeoGrid, sea: Uint8Array, wave: FloodWave): RunupCap
 }
 
 /**
- * Deep-water height H0 (crest to trough) of the recorded wave: twice the largest probe crest, linearly de-shoaled at
- * the probe's still depth. totalM uses eta; incidentM the wave travelling along dir only, eta_in = (eta + sqrt(h/g) u.d)/2
- * (linear long-wave characteristic; Flather 1976, Blayo & Debreu 2005), so a coast-reflected part does not count.
+ * Height of the wave that holds the largest value of a series: that crest minus the deeper of its two neighbouring
+ * troughs, with zero crossings as the bounds of the wave. A crest with no trough beside it counts alone; 0 without a crest.
+ */
+function crestToTrough(n: number, at: (s: number) => number): number {
+  let c = 0
+  for (let s = 1; s < n; s++) if (at(s) > at(c)) c = s
+  const crest = n ? at(c) : 0
+  if (!(crest > 0)) return 0
+  const trough = (step: 1 | -1) => {
+    let s = c
+    while (s >= 0 && s < n && at(s) > 0) s += step
+    let lo = 0
+    for (; s >= 0 && s < n && at(s) <= 0; s += step) lo = Math.min(lo, at(s))
+    return lo
+  }
+  return crest - Math.min(trough(1), trough(-1))
+}
+
+/**
+ * Deep-water height H0 (crest to trough) of the recorded wave: the largest probe wave height (crestToTrough), linearly
+ * de-shoaled at the probe's still depth and times the probe's `spreading` factor (spreadingToCoast; 1 without).
+ * totalM uses eta; incidentM the wave travelling along dir only, eta_in = (eta + sqrt(h/g) u.d)/2 (linear long-wave
+ * characteristic; Flather 1976, Blayo & Debreu 2005), so a coast-reflected part does not count.
  * incidentM = totalM without recorded velocity or direction; probes without a positive finite depth are skipped.
  */
-export function incidentWaveHeight(forcing: FloodForcing, depthM: ArrayLike<number>, periodS: number, dir: { east: number; north: number } | null): { totalM: number; incidentM: number } {
+export function incidentWaveHeight(forcing: FloodForcing, depthM: ArrayLike<number>, periodS: number, dir: { east: number; north: number } | null, spreading?: ArrayLike<number>): { totalM: number; incidentM: number } {
   const { probes, timesS, etaM, uEastMS: uE, uNorthMS: uN } = forcing
   const p = probes.length
+  const n = timesS.length
   const split = !!(dir && uE && uN)
   let total = 0
   let incident = 0
   for (let q = 0; q < p; q++) {
     const h = depthM[q]!
     if (!(h > 0 && Number.isFinite(h))) continue
-    const ks = shoalingCoefficient(h, periodS)
+    const scale = (spreading?.[q] ?? 1) / shoalingCoefficient(h, periodS)
     const r = Math.sqrt(h / GRAVITY_M_S2)
-    let crest = 0
-    let crestIn = 0
-    for (let s = 0; s < timesS.length; s++) {
-      const k = s * p + q
-      crest = Math.max(crest, etaM[k]!)
-      if (split) crestIn = Math.max(crestIn, 0.5 * (etaM[k]! + r * (uE![k]! * dir!.east + uN![k]! * dir!.north)))
-    }
-    total = Math.max(total, crest / ks)
-    incident = Math.max(incident, (split ? crestIn : crest) / ks)
+    const height = crestToTrough(n, (s) => etaM[s * p + q]!)
+    total = Math.max(total, height * scale)
+    incident = Math.max(incident, (split ? crestToTrough(n, (s) => 0.5 * (etaM[s * p + q]! + r * (uE![s * p + q]! * dir!.east + uN![s * p + q]! * dir!.north))) : height) * scale)
   }
-  return { totalM: 2 * total, incidentM: 2 * incident }
+  return { totalM: total, incidentM: incident }
+}
+
+/**
+ * Geometric decay of the wave from each probe to the coast of the box, min(1, r_probe / r_coast): the amplitude falls
+ * as 1 / r from the impact (Collins & Melosh 2013 errata Eq. 12). r_coast is the distance from the impact to the nearest
+ * land cell of the global grid inside the box bounds; all 1 when the grid has no land there.
+ */
+export function spreadingToCoast(grid: GeoGrid, bounds: { westDeg: number; southDeg: number; eastDeg: number; northDeg: number }, center: GeoPoint, probes: readonly GeoPoint[]): number[] {
+  const dLon = (grid.eastDeg - grid.westDeg) / grid.width
+  const dLat = (grid.northDeg - grid.southDeg) / grid.height
+  const span = bounds.eastDeg - bounds.westDeg
+  let coastM = Number.POSITIVE_INFINITY
+  for (let j = 0; j < grid.height; j++) {
+    const latDeg = grid.northDeg - (j + 0.5) * dLat
+    if (latDeg < bounds.southDeg || latDeg > bounds.northDeg) continue
+    for (let i = 0; i < grid.width; i++) {
+      if (grid.data[j * grid.width + i]! < 0) continue
+      const lonDeg = grid.westDeg + (i + 0.5) * dLon
+      if ((((lonDeg - bounds.westDeg) % 360) + 360) % 360 > span) continue
+      coastM = Math.min(coastM, greatCircleDistanceM(center, { latDeg, lonDeg }))
+    }
+  }
+  return probes.map((q) => (Number.isFinite(coastM) && coastM > 0 ? Math.min(1, greatCircleDistanceM(center, q) / coastM) : 1))
 }
 
 /**

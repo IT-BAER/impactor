@@ -185,13 +185,15 @@ export const stages: readonly Stage[] = [
     <p>A shallow-water model does not break waves, so on its own it lets a steep impact wave run up too far. The app limits the largest run-up
     in the box to the law Korycansky and Lynett fitted to impact wave trains. If the first run exceeds that limit, the boundary forcing is scaled
     down and the box is run again (three runs at most) until the largest run-up is within 10 % of the limit. The deep-water height
-    <var>H</var><sub>0</sub> is twice the largest incoming crest at the box edge, brought back to deep water with the linear shoaling coefficient.
+    <var>H</var><sub>0</sub> is the height of the largest incoming wave at the box edge, from its crest to the deeper neighbouring trough. It is brought
+    back to deep water with the linear shoaling coefficient and reduced by the 1/<var>r</var> decay from the box edge to the nearest coast.
     The slope <var>s</var> is the mean slope between the shore and the breaking depth. It is taken from the box grid, or from the global grid
     two degrees around the box if that slope is gentler and the global grid resolves the shelf with at least three cells (a numerical choice).
     Depth, area and people affected are shown as low confidence.</p>`,
     rows: [
       ['', '<var>u</var><sub>n</sub> = <var>u</var><sub>ext</sub> + &radic;(<var>g</var>/<var>h</var>) (&eta;<sub>ext</sub> &minus; &eta;)', ['flather1976'], 'Open boundary of the box: the global wave enters, the reflected wave leaves.'],
       ['', '&eta;<sub>in</sub> = (&eta; + &radic;(<var>h</var>/<var>g</var>) <var><b>u</b></var>&middot;<var><b>d</b></var>) / 2', ['flather1976'], 'Incoming part of the recorded wave along its travel direction <var><b>d</b></var> (long-wave characteristic), so the part reflected by the coast does not count towards <var>H</var><sub>0</sub>.'],
+      ['errata 12', '<var>H</var><sub>0</sub> = max over edge points of (<var>H</var> / <var>K</var><sub>s</sub>) min(1, <var>r</var> / <var>r</var><sub>coast</sub>)', ['collins2013'], 'Wave height <var>H</var> at an edge point at distance <var>r</var> from the impact, shoaling coefficient <var>K</var><sub>s</sub> at its depth, <var>r</var><sub>coast</sub> the distance to the nearest land in the box.'],
       ['', '<var>L</var><sub>0</sub> = <var>g</var><var>T</var><sup>2</sup> / 2&pi;, <var>T</var> = &lambda; / <var>c</var>', ['collins2013'], 'Deep-water wavelength. Period from the wavelength and speed of errata Eq. 16.'],
       ['', '<var>H</var><sub>b</sub> = 0.56 <var>H</var><sub>0</sub> (<var>H</var><sub>0</sub>/<var>L</var><sub>0</sub>)<sup>&minus;1/5</sup>, <var>d</var><sub>b</sub> = <var>H</var><sub>b</sub> / 0.78', ['komar1972'], 'Breaker height and breaking depth. The index 0.78 is the solitary-wave limit of McCowan (1894).'],
       ['', '<var>R</var> / <var>H</var><sub>0</sub> = max(0.22, &xi;), &xi; = <var>s</var> / &radic;(<var>H</var><sub>0</sub>/<var>L</var><sub>0</sub>)', ['korycansky2007'], 'Largest run-up of a breaking impact wave; &xi; is the Iribarren number.'],
@@ -341,9 +343,8 @@ export const limits = {
     (within about 5 crater radii) is outside the validity of shallow-water models (Wünnemann et al. 2010). The initial cavity is a deliberately simple starting condition, with amplitude
     capped by the water depth. The scale is measured in a run without advection terms; the app's solver has them, and they steepen a large wave. For a 1 km stony body over a flat
     5 km ocean the scaled heights are up to 9 % above the law within about 900 km and about 5 % below it at 2700 km (measured with the CPU twin of the solver). Always low confidence.</li>
-    <li><strong>Coastal flooding.</strong> The run-up limit is a fit to model runs on plane slopes; real coasts are not plane. The deep-water height is taken at the edge of the box,
-    which can lie more than 100 km before the coast, and it counts twice the crest; for the crest-heavy leading wave of an impact that is about 8 % more than crest to trough.
-    The elevation grid has 30 arc-second cells (about 900 m) and shows no buildings, sea walls or dunes.</li>
+    <li><strong>Coastal flooding.</strong> The run-up limit is a fit to model runs on plane slopes; real coasts are not plane. The deep-water height is carried from the edge of the box
+    to the coast with the 1/<var>r</var> law alone, without the sea floor in between. The elevation grid has 30 arc-second cells (about 900 m) and shows no buildings, sea walls or dunes.</li>
     <li><strong>Global classes.</strong> Boundaries of the energy classes are uncertain by about an order of magnitude. The crust-melt and Moon-forming energies are derived order-of-magnitude values, not published figures.</li>
     <li><strong>Planet scale.</strong> Above the planet-scale threshold only energy comparisons are shown. An energy above the binding energy is necessary, not sufficient, for the planet to be dispersed.</li>
     <li><strong>Uncertain constants.</strong> Crater scaling constants are uncertain within about 0.8 to 1.5, luminous efficiency over two orders of magnitude (10<sup>&minus;4</sup> to 10<sup>&minus;2</sup>),
