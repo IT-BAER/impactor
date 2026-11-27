@@ -35,7 +35,8 @@ export interface ZoneRings {
 export function createZoneRings(globe: GlobeApi): ZoneRings {
   const group = new Group()
   group.name = 'zone-rings'
-  group.renderOrder = 10
+  // Ground marking: drawn before every other blended object, so effects and clouds cover it.
+  group.renderOrder = -2
   globe.effectsRoot.add(group)
   let materials: { m: ShaderMaterial; base: number }[] = []
   let factor = 1
@@ -77,7 +78,6 @@ export function createZoneRings(globe: GlobeApi): ZoneRings {
         })
         const line = new LineLoop(geo, m)
         line.frustumCulled = false
-        line.renderOrder = 10
         group.add(line)
         materials.push({ m, base })
       }

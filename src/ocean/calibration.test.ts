@@ -5,6 +5,7 @@ import { makeGrid, makeSource } from './testGrids'
 import { collapseWaveAmplitude, rimWaveAmplitude, tsunamiArrivalS } from '../physics/water'
 import { greatCircleDistanceM } from './grid'
 import { physics } from '../physics'
+import { solverReference } from './dispersion'
 
 /** Azimuth-mean crest of the CPU solver (same scheme as the GPU) on a flat ocean, on rings at distance r. */
 function solverCrests(cell: number, bounds: { westDeg: number; eastDeg: number; southDeg: number; northDeg: number }, lat: number, lon: number, rKm: number[], tS: number) {
@@ -105,9 +106,29 @@ describe('amplitude calibration to Collins et al. 2013 errata Eqs. 11-12', () =>
       target: { point: { latDeg: 36, lonDeg: -20 }, rock: 'sedimentary', waterDepthM: 5243 },
     }).tsunami!
     const table = calibrationTable(source, { width: 732, height: 366, westDeg: -44.4, eastDeg: 4.4, southDeg: 23.8, northDeg: 48.2 })
-    const pinned = [3.4665, 3.10353, 2.77762, 2.48369, 2.22193, 1.98901, 1.77819, 1.58859, 1.41439, 1.25284, 1.10456, 0.96741, 0.84378, 0.73622, 0.64605, 0.57386]
+    const pinned = [3.4665, 3.10353, 2.77762, 2.48369, 2.22193, 1.98901, 1.77819, 1.58859, 1.4144, 1.25611, 1.11033, 0.974993, 0.852605, 0.745867, 0.656216, 0.584406]
     table.factor.forEach((f, i) => expect(Math.abs(f / pinned[i]! - 1)).toBeLessThan(0.005))
     expect(Math.abs(table.arrivalDelayS / 408.238 - 1)).toBeLessThan(0.005)
+  }, 60_000)
+
+  it('solver/reference ratio follows the power law up to 2 rCal and holds its 2 rCal value beyond (proof case)', () => {
+    const source = physics.computeImpact({
+      impactor: { diameterM: 1000, densityKgM3: 3000 },
+      entry: { velocityMS: 20000, angleDeg: 45, azimuthDeg: 0 },
+      target: { point: { latDeg: 36, lonDeg: -20 }, rock: 'sedimentary', waterDepthM: 5253 },
+    }).tsunami!
+    const grid = { width: 732, height: 366, westDeg: -44.4, eastDeg: 4.4, southDeg: 23.8, northDeg: 48.2 }
+    const dtS = 9.6636
+    const table = calibrationTable(source, grid, dtS)
+    const ref = solverReference(source, grid)
+    const rCal = table.calibrationRM
+    expect(table.rM[table.rM.length - 1]!).toBeGreaterThan(8 * rCal)
+    table.rM.forEach((r, i) => {
+      if (r < rCal) return
+      const implied = rimWaveAmplitude(2 * source.cavityRadiusM, source.waterDepthM, r)! / (table.factor[i]! * ref.crest(r, dtS))
+      const expected = table.solverOverReference * (Math.min(r, 2 * rCal) / rCal) ** table.ratioSlope
+      expect(Math.abs(implied / expected - 1)).toBeLessThan(1e-9)
+    })
   }, 60_000)
 
   it('rim wave governs: the collapse wave (Eqs. 13-15) never exceeds it, so max(rim, collapse) = rim', () => {

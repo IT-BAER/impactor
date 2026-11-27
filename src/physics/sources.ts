@@ -46,6 +46,23 @@ export const sources: Record<string, SourceEntry> = {
     citation: 'Ward S. N., Asphaug E. (2003) Asteroid impact tsunami of 2880 March 16. Geophysical Journal International 153:F6-F10.',
     doi: '10.1046/j.1365-246X.2003.01944.x',
   },
+  korycansky2007: {
+    citation: 'Korycansky D. G., Lynett P. J. (2007) Run-up from impact tsunami. Geophysical Journal International 170(3):1076-1088.',
+    doi: '10.1111/j.1365-246X.2007.03531.x',
+  },
+  komar1972: {
+    citation: 'Komar P. D., Gaughan M. K. (1972) Airy wave theory and breaker height prediction. Proceedings of the 13th Conference on Coastal Engineering, Vancouver, 405-418.',
+    doi: '10.9753/icce.v13.20',
+  },
+  miche1944: {
+    citation: 'Miche R. (1944) Mouvements ondulatoires de la mer en profondeur constante ou décroissante. Annales des Ponts et Chaussées 114 (four parts).',
+  },
+  allsop1985: {
+    citation: 'Allsop N. W. H., Franco L., Hawkes P. J. (1985) Wave run-up on steep slopes: a literature review. Hydraulics Research Wallingford, Report SR 1 (Eq. 2.1 gives the Miche run-up).',
+  },
+  flather1976: {
+    citation: 'Flather R. A. (1976) A tidal model of the north-west European continental shelf. Mémoires de la Société Royale des Sciences de Liège, 6e série, 10:141-164.',
+  },
   toon1997: {
     citation: 'Toon O. B., Zahnle K., Morrison D., Turco R. P., Covey C. (1997) Environmental perturbations caused by the impacts of asteroids and comets. Reviews of Geophysics 35(1):41-78.',
     doi: '10.1029/96RG03038',

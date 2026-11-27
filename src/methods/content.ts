@@ -26,7 +26,8 @@ computes, the equations behind each number, how it was checked, where it stops b
   Collins, Melosh and Marcus (2005) ${src('collins2005')}, with the changes listed under "Paper versus live code" below.</li>
   <li><strong>Tsunami</strong> for ocean impacts. The starting wave is a parabolic water cavity after Ward and Asphaug
   ${src('ward2003')}, capped by the water depth, and it is propagated with a shallow-water solver on a global grid. The solver has no wave
-  dispersion. <strong>Confidence is low</strong>: the science of impact tsunamis is disputed, and the app always labels it so.</li>
+  dispersion. Where the wave reaches a coast, a finer model estimates the flooded land, with the run-up limited after Korycansky and Lynett
+  ${src('korycansky2007')}. <strong>Confidence is low</strong>: the science of impact tsunamis is disputed, and the app always labels it so.</li>
   <li><strong>Global effects</strong> are <em>qualitative</em>. They are looked up by impact energy class (atmospheric, local,
   regional, continental, global, mass extinction, and so on) from Toon et al. ${src('toon1997')} and Morrison et al. ${src('mcs1994')}. The
   simulator does not model climate, dust, fires, ozone or ecosystems.</li>
@@ -163,13 +164,38 @@ export const stages: readonly Stage[] = [
     intro: `<p>The physics module returns the initial condition; the shallow-water solver in <code>src/ocean</code> propagates it over the
     bathymetry on a latitude-longitude grid (advection terms, optional Coriolis, flooding). The solver is non-dispersive. Impact cavities are about
     as wide as the ocean is deep, so a non-dispersive model overpredicts far-field amplitude. Collins et al.'s own estimates are 1/<var>r</var>
-    decays at constant depth, with no shoaling or run-up, and the live calculator prints no tsunami values. Treat every tsunami number as an upper-bound sketch.</p>`,
+    decays at constant depth, with no shoaling or run-up, and the live calculator prints no tsunami values.</p>
+    <p>The wave heights the app shows are therefore the solver's values scaled to the rim-wave law (errata Eqs. 11 and 12). The scale is that law over
+    the solver's own crest on a flat ocean of the impact depth, as a function of distance from the impact. The decay with distance then follows
+    Collins and Melosh, and the effect of the real sea floor (shoaling, refraction, shadowing by land) stays in the result. Treat every tsunami number as a rough sketch.</p>`,
     rows: [
       ['errata 11', '<var>A</var><sub>rim</sub> = min(<var>D</var><sub>tc</sub>/14.1, <var>H</var>), at <var>R</var> = 3<var>D</var><sub>tc</sub>/4', ['collins2013'], 'Rim-wave amplitude shown with the result.'],
       ['errata 12', '<var>A</var> = <var>A</var><sub>rim</sub> <var>R</var> / <var>r</var>', ['collins2013'], 'Decay with distance, 1/<var>r</var>.'],
       ['errata 13&ndash;15', 'Collapse wave, only if <var>H</var> &gt; 2<var>L</var>: <var>A</var><sub>max</sub> = 0.06 min(<var>d</var><sub>tc</sub>, <var>H</var>) at 5<var>D</var><sub>tc</sub>/2, decay exponent <var>q</var> = 3 exp(&minus;0.8 <var>L</var>/<var>H</var>)', ['collins2013']],
       ['errata 16', '<var>c</var> = &radic;((<var>g</var>&lambda;/2&pi;) tanh(2&pi;<var>H</var>/&lambda;)), &lambda; = 2<var>D</var><sub>tc</sub>', ['collins2013'], 'Arrival time. The form that reproduces the archived legacy outputs.'],
       ['3', '&eta;<sub>0</sub>(<var>r</var>) = &minus;<var>D</var><sub>C</sub> (1 &minus; <var>r</var><sup>2</sup>/<var>R</var><sub>C</sub><sup>2</sup>) for <var>r</var> &le; &radic;2 <var>R</var><sub>C</sub>, else 0', ['ward2003'], 'Solver initial condition. The cavity volume is pushed into the rim. Cavity depth <var>D</var><sub>C</sub> is capped at the water depth.'],
+    ],
+  },
+  {
+    id: 'flooding',
+    title: 'Coastal flooding (low confidence)',
+    intro: `<p>For coasts the wave reaches, the app reruns a box around the coast on the 30 arc-second elevation grid with a wetting and drying
+    shallow-water solver (Manning friction 0.025 at sea, 0.04 on land). The open edges of the box take the sea level and the depth-mean velocity
+    recorded in the global run. The box has no buildings, sea walls or other defences, and the solver has no dispersion.</p>
+    <p>A shallow-water model does not break waves, so on its own it lets a steep impact wave run up too far. The app limits the largest run-up
+    in the box to the law Korycansky and Lynett fitted to impact wave trains. If the first run exceeds that limit, the boundary forcing is scaled
+    down and the box is run again (three runs at most) until the largest run-up is within 10 % of the limit. The deep-water height
+    <var>H</var><sub>0</sub> is twice the largest incoming crest at the box edge, brought back to deep water with the linear shoaling coefficient.
+    The slope <var>s</var> is the mean slope between the shore and the breaking depth. It is taken from the box grid, or from the global grid
+    two degrees around the box if that slope is gentler and the global grid resolves the shelf with at least three cells (a numerical choice).
+    Depth, area and people affected are shown as low confidence.</p>`,
+    rows: [
+      ['', '<var>u</var><sub>n</sub> = <var>u</var><sub>ext</sub> + &radic;(<var>g</var>/<var>h</var>) (&eta;<sub>ext</sub> &minus; &eta;)', ['flather1976'], 'Open boundary of the box: the global wave enters, the reflected wave leaves.'],
+      ['', '&eta;<sub>in</sub> = (&eta; + &radic;(<var>h</var>/<var>g</var>) <var><b>u</b></var>&middot;<var><b>d</b></var>) / 2', ['flather1976'], 'Incoming part of the recorded wave along its travel direction <var><b>d</b></var> (long-wave characteristic), so the part reflected by the coast does not count towards <var>H</var><sub>0</sub>.'],
+      ['', '<var>L</var><sub>0</sub> = <var>g</var><var>T</var><sup>2</sup> / 2&pi;, <var>T</var> = &lambda; / <var>c</var>', ['collins2013'], 'Deep-water wavelength. Period from the wavelength and speed of errata Eq. 16.'],
+      ['', '<var>H</var><sub>b</sub> = 0.56 <var>H</var><sub>0</sub> (<var>H</var><sub>0</sub>/<var>L</var><sub>0</sub>)<sup>&minus;1/5</sup>, <var>d</var><sub>b</sub> = <var>H</var><sub>b</sub> / 0.78', ['komar1972'], 'Breaker height and breaking depth. The index 0.78 is the solitary-wave limit of McCowan (1894).'],
+      ['', '<var>R</var> / <var>H</var><sub>0</sub> = max(0.22, &xi;), &xi; = <var>s</var> / &radic;(<var>H</var><sub>0</sub>/<var>L</var><sub>0</sub>)', ['korycansky2007'], 'Largest run-up of a breaking impact wave; &xi; is the Iribarren number.'],
+      ['2.1', '<var>R</var> / <var>H</var><sub>0</sub> &le; &radic;(&pi; / 2&beta;), tan &beta; = <var>s</var>', ['miche1944', 'allsop1985'], 'Run-up of a wave that does not break, as an upper bound on the law above. Equation number of Allsop et al.'],
     ],
   },
   {
@@ -311,8 +337,13 @@ export const limits = {
     and Barringer at 1 km gives 1.5 bar where the surface burst gives 28.7 bar. The 29 ground cases therefore differ from the live output for air blast arrival, overpressure, wind and damage lines;
     the test checks them against Eq. 54 instead.</li>
     <li><strong>Settling criterion.</strong> The seafloor-impact criterion does not apply to bodies with density at or below water, which always form a crater.</li>
-    <li><strong>Tsunami.</strong> No dispersion; far-field amplitudes are likely overpredicted, and the near field (within about 5 crater radii) is outside the validity of shallow-water models
-    (Wünnemann et al. 2010). The initial cavity is a deliberately simple starting condition, with amplitude capped by the water depth. Always low confidence.</li>
+    <li><strong>Tsunami.</strong> The solver has no dispersion. Its amplitudes are scaled to the 1/<var>r</var> rim-wave law, which is itself a rough estimate, and the near field
+    (within about 5 crater radii) is outside the validity of shallow-water models (Wünnemann et al. 2010). The initial cavity is a deliberately simple starting condition, with amplitude
+    capped by the water depth. The scale is measured in a run without advection terms; the app's solver has them, and they steepen a large wave. For a 1 km stony body over a flat
+    5 km ocean the scaled heights are up to 9 % above the law within about 900 km and about 5 % below it at 2700 km (measured with the CPU twin of the solver). Always low confidence.</li>
+    <li><strong>Coastal flooding.</strong> The run-up limit is a fit to model runs on plane slopes; real coasts are not plane. The deep-water height is taken at the edge of the box,
+    which can lie more than 100 km before the coast, and it counts twice the crest; for the crest-heavy leading wave of an impact that is about 8 % more than crest to trough.
+    The elevation grid has 30 arc-second cells (about 900 m) and shows no buildings, sea walls or dunes.</li>
     <li><strong>Global classes.</strong> Boundaries of the energy classes are uncertain by about an order of magnitude. The crust-melt and Moon-forming energies are derived order-of-magnitude values, not published figures.</li>
     <li><strong>Planet scale.</strong> Above the planet-scale threshold only energy comparisons are shown. An energy above the binding energy is necessary, not sufficient, for the planet to be dispersed.</li>
     <li><strong>Uncertain constants.</strong> Crater scaling constants are uncertain within about 0.8 to 1.5, luminous efficiency over two orders of magnitude (10<sup>&minus;4</sup> to 10<sup>&minus;2</sup>),

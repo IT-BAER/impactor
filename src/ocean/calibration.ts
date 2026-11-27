@@ -31,7 +31,10 @@ export interface CalibrationTable {
   arrivalDelayS: number
   /** Measured solver crest over the linear-theory reference at calibrationRM. */
   solverOverReference: number
-  /** That ratio at r is solverOverReference (r / calibrationRM)^ratioSlope (measured at calibrationRM / 2 and calibrationRM). */
+  /**
+   * That ratio at r is solverOverReference (min(r, 2 calibrationRM) / calibrationRM)^ratioSlope (measured at
+   * calibrationRM / 2 and calibrationRM).
+   */
   ratioSlope: number
   calibrationRM: number
 }
@@ -116,7 +119,7 @@ export function calibrationTable(source: TsunamiSource, grid: GridShape, solverD
   const run = solverRingCrest(source, grid, rCal, rCal + 2 * Math.SQRT2 * rW * 1.5, threshold)
   const solverOverReference = run.crestM / ref.crest(rCal, run.dtS)
   // The solver's flux depth h + eta makes the ratio grow slowly with r (finite amplitude); a power law through rCal / 2
-  // and rCal carries it (calibration.test.ts: 300 to 2000 km).
+  // and rCal carries it to 2 rCal. Beyond, the measured ratio peaks near 3 rCal and falls, so the 2 rCal value holds.
   const ratioSlope = Math.log(solverOverReference / (run.innerCrestM / ref.crest(rCal / 2, run.dtS))) / Math.LN2
   const dtS = solverDtS ?? run.dtS
   const r0 = Math.max(2 * Math.SQRT2 * rW, 0.75 * dTc * 1.01)
@@ -125,7 +128,7 @@ export function calibrationTable(source: TsunamiSource, grid: GridShape, solverD
   const factor: number[] = []
   for (let i = 0; i < TABLE_POINTS; i++) {
     const r = r0 * (r1 / r0) ** (i / (TABLE_POINTS - 1))
-    const crest = solverOverReference * (r / rCal) ** ratioSlope * ref.crest(r, dtS)
+    const crest = solverOverReference * (Math.min(r, 2 * rCal) / rCal) ** ratioSlope * ref.crest(r, dtS)
     rM.push(r)
     factor.push(crest > 0 ? rimWaveAmplitude(dTc, h, r)! / crest : 1)
   }
