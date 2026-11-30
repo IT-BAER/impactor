@@ -52,6 +52,8 @@ const RINGS_HIDDEN_UNTIL_S = 60
 /** Coast table size and refresh period (wall clock); each refresh costs one GPU readback per row. */
 const COAST_ROWS = 20
 const COAST_SAMPLE_S = 2
+// Start level of the reduced-flash rise limit: 1 % of sunlight at 13 km (impact light units, irradiance x m^2).
+const GLOW_RISE_FLOOR = 3e6
 /** A launch counts for the selected challenge when the target is this close to the event point. */
 const CHALLENGE_RADIUS_M = 100e3
 
@@ -121,6 +123,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
   let units: UnitSystem = 'metric'
   let muted = false
   let reducedFlash = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  let glowShown = 0
   let zonesOn = true
 
   const globe = await createGlobe(globeHost, { quality, epochMs })
@@ -336,6 +339,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
   const stopVisual = () => {
     visual?.dispose()
     visual = null
+    globe.setImpactGlow(null)
     flood?.dispose()
     flood = null
     floodLine = ''
@@ -666,6 +670,14 @@ export async function startGame(app: HTMLElement): Promise<void> {
         })
       }
       flash = visual.flashIntensity(clock.tS)
+      const glow = visual.groundGlow(clock.tS)
+      const li = glow.light.intensity
+      const peak = Math.max(li[0], li[1], li[2])
+      // Reduced flash lets the impact light rise at most fourfold per second; it falls freely.
+      const shown = reducedFlash ? Math.min(peak, Math.max(glowShown * 4 ** dtS, GLOW_RISE_FLOOR)) : peak
+      if (peak > 0 && shown < peak) for (let k = 0; k < 3; k++) li[k] = li[k]! * (shown / peak)
+      glowShown = shown
+      globe.setImpactGlow(glow)
       const crater = active.crater
       if (!scarAdded && crater && !crater.onSeafloor && target && clock.tS >= crater.formationTimeS.value) {
         scarAdded = true

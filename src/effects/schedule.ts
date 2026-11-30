@@ -264,7 +264,9 @@ function estimate(value: number, unit: 's' | 'm', eq: string): Quantity {
  * 1977, 2.127: twice the breakaway radius), thermal maximum 0.0417 W^0.44 s (G&D ch. VII), most of the
  * thermal pulse within 10 t_max.
  */
-export function visualFireball(result: ImpactResult): FireballResult | null {
+export type VisualFireball = Pick<FireballResult, 'radiusM' | 'maxRadiationTimeS' | 'irradiationDurationS'>
+
+export function visualFireball(result: ImpactResult): VisualFireball | null {
   if (result.fireball) return result.fireball
   if (result.regime !== 'airburst') return null
   const kt = result.entry.releasedEnergyJ.value / 4.184e12

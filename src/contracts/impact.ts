@@ -54,6 +54,8 @@ export interface CraterResult {
   /** Breccia lens thickness for simple craters; null for complex craters. */
   brecciaThicknessM: Quantity | null
   meltVolumeM3: Quantity
+  /** Average thickness of the melt sheet on the floor of a complex crater; null for simple craters or without melt. */
+  meltSheetThicknessM: Quantity | null
   /** Time to excavate the transient crater. */
   formationTimeS: Quantity
   morphology: 'simple' | 'complex'
@@ -65,6 +67,10 @@ export interface FireballResult {
   /** Time after impact of the thermal radiation maximum. */
   maxRadiationTimeS: Quantity
   irradiationDurationS: Quantity
+  /** Thermal energy radiated by the fireball. */
+  radiatedEnergyJ: Quantity
+  /** Ground distance within which the thermal pulse ignites deciduous trees, the lowest ignition threshold; null if it is not reached. */
+  ignitionRadiusM: Quantity | null
 }
 
 /** Initial condition for the wave solver, derived by the physics core. */

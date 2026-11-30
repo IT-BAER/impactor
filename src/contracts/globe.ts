@@ -13,6 +13,21 @@ export interface ImpactScar {
   ejectaRadiusM: number
 }
 
+/**
+ * Light and heat of the running impact on the terrain. Radiance units are the globe's: sunlight of
+ * 1361 W/m^2 on a surface is 1.75. The globe draws the values and computes none of them.
+ */
+export interface ImpactGlow {
+  /** Ground zero, world. */
+  center: Vector3
+  /** One point light: position (world), source radius, and irradiance times distance squared in linear RGB. */
+  light: { position: Vector3; radiusM: number; intensity: [number, number, number] }
+  /** Ground fires on land between the two radii: flame strength and burned share 0..1, radiance of burning ground. */
+  fire: { innerRadiusM: number; radiusM: number; strength: number; charred: number; radiance: [number, number, number] }
+  /** Melt lake on the crater floor (radiusM 0 = none): emitted radiance of the crust plates and of the cracks. */
+  melt: { radiusM: number; plate: [number, number, number]; crack: [number, number, number] }
+}
+
 export interface GlobeApi {
   readonly renderer: WebGLRenderer
   readonly camera: PerspectiveCamera
@@ -43,6 +58,8 @@ export interface GlobeApi {
   onFrame(callback: (dtS: number) => void): () => void
   addScar(scar: ImpactScar): string
   clearScars(): void
+  /** Impact light, ground fires and melt lake on the terrain; the values are copied, null removes them. */
+  setImpactGlow(glow: ImpactGlow | null): void
   /** Renders one frame and returns it as a PNG; the caller hides its own DOM overlays. */
   captureFrame(): Promise<Blob>
   /** Tsunami drawn on the ocean surface from the wave solver textures; null removes it. */

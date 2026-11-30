@@ -52,6 +52,19 @@ export function createSharedTileUniforms(atmosphere = AtmosphereParameters.DEFAU
     uFloodBounds: new Uniform(Array.from({ length: MAX_FLOOD_OVERLAYS }, () => new Vector4())),
     uFloodSlot: new Uniform(Array.from({ length: MAX_FLOOD_OVERLAYS }, () => new Vector4())),
     uFloodSurface: new Uniform(Array.from({ length: MAX_FLOOD_OVERLAYS }, () => 0)),
+    // Impact glow (ImpactGlow of the contracts): ground zero and light position in world space; uGlowLight =
+    // irradiance x d^2 (rgb) and source radius squared; uGlowFire = inner radius, radius, strength, charred.
+    uGlowOn: new Uniform(0),
+    uGlowPos: new Uniform(new Vector3(1, 0, 0)),
+    uGlowLightPos: new Uniform(new Vector3(1, 0, 0)),
+    uGlowLight: new Uniform(new Vector4()),
+    uGlowFire: new Uniform(new Vector4()),
+    uGlowFlame: new Uniform(new Vector3()),
+    uGlowMeltRadius: new Uniform(0),
+    uGlowPlate: new Uniform(new Vector3()),
+    uGlowCrack: new Uniform(new Vector3()),
+    // Wall-clock seconds for the flicker of flames and melt.
+    uGlowTime: new Uniform(0),
   }
 }
 
@@ -92,6 +105,31 @@ export function brunetonDefines(): Record<string, string> {
   }
 }
 export type SharedTileUniforms = ReturnType<typeof createSharedTileUniforms>
+
+/** Impact light for fragment shaders that use the shared uniforms; needs brunetonHeader and altitudeCorrection. */
+export const glowLightGlsl = /* glsl */ `
+uniform float uGlowOn;
+uniform vec3 uGlowLightPos;
+uniform vec4 uGlowLight;
+
+// Irradiance at the world point p on a surface that faces the light, through the clear air of the atmosphere
+// model; lv = light position minus p (m). Half floats overflow at 65504, so it stops at 4000 (about 2300 times
+// sunlight) and keeps its colour.
+vec3 glowIrradiance(vec3 lv, vec3 p) {
+  vec3 e = uGlowLight.rgb / (max(dot(lv, lv), 1.0) + uGlowLight.w);
+  e *= min(1.0, 4000.0 / max(max(e.r, e.g), max(e.b, 1e-9)));
+  // From the lower end upwards, so the lookup never needs its ground branch.
+  vec3 a = (p + altitudeCorrection) * METER_TO_LENGTH_UNIT;
+  vec3 b = a + lv * METER_TO_LENGTH_UNIT;
+  if (dot(a, a) > dot(b, b)) { vec3 t = a; a = b; b = t; }
+  vec3 v = b - a;
+  float d = length(v);
+  float ra = length(a);
+  float mu = d > 1e-6 ? clamp(dot(a, v) / (ra * d), -1.0, 1.0) : 1.0;
+  vec3 t = GetTransmittance(ATMOSPHERE, transmittance_texture, clamp(ra, ATMOSPHERE.bottom_radius, ATMOSPHERE.top_radius), mu, d, false);
+  return any(isnan(t)) ? vec3(0.0) : e * t;
+}
+`
 
 function perTileUniforms() {
   return {
@@ -254,6 +292,14 @@ uniform float uHasBm;
 uniform sampler2D uNight;
 uniform vec4 uNightST;
 uniform float uHasNight;
+${glowLightGlsl}
+uniform vec3 uGlowPos;
+uniform vec4 uGlowFire;
+uniform vec3 uGlowFlame;
+uniform float uGlowMeltRadius;
+uniform vec3 uGlowPlate;
+uniform vec3 uGlowCrack;
+uniform float uGlowTime;
 ${scarGlsl}
 
 varying vec2 vUv;
@@ -281,6 +327,65 @@ float valueNoise(vec2 p) {
 
 float fbm(vec2 p) {
   return 0.5 * valueNoise(p) + 0.3 * valueNoise(p * 2.13) + 0.2 * valueNoise(p * 4.37);
+}
+
+// Fuel and ignition field of the ground fires: six octaves from 24 km down to 370 m, warped and rotated so no
+// grid shows. An octave smaller than about two pixels drops to its mean.
+float fireNoise(vec2 p, float footprintM) {
+  vec2 q = p / 24000.0;
+  q += 0.35 * vec2(valueNoise(q * 1.7 + 3.1), valueNoise(q * 1.7 + 8.7));
+  float n = 0.0;
+  float amp = 0.4;
+  float wl = 24000.0;
+  for (int i = 0; i < 6; ++i) {
+    n += amp * mix(valueNoise(q), 0.5, smoothstep(0.2, 0.5, footprintM / wl));
+    q = mat2(0.8, 0.6, -0.6, 0.8) * q * 2.3 + 17.0;
+    wl /= 2.3;
+    amp *= 0.62;
+  }
+  return n;
+}
+
+// Spot fires: one round dot of random size in about half the cells of a grid; p in cells. Unresolved dots give
+// their mean cover.
+float spotFires(vec2 p, float footprintCells) {
+  vec2 i = floor(p);
+  float size = 0.05 + 0.08 * hash12(i + 11.1);
+  float d = length(fract(p) - 0.15 - 0.7 * vec2(hash12(i), hash12(i + 57.3)));
+  float dot_ = (1.0 - smoothstep(0.5 * size, size, d)) * step(0.45, hash12(i + 23.7));
+  return mix(dot_, 0.012, smoothstep(0.03, 0.12, footprintCells));
+}
+
+// Distance to the nearest cell border of a jittered grid (F2 - F1): small on the cracks between crust plates.
+float crackDistance(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  float f1 = 8.0;
+  float f2 = 8.0;
+  for (int y = -1; y <= 1; ++y) {
+    for (int x = -1; x <= 1; ++x) {
+      vec2 g = vec2(float(x), float(y));
+      vec2 o = vec2(hash12(i + g), hash12(i + g + 57.3));
+      float d = length(g + o - f);
+      if (d < f1) { f2 = f1; f1 = d; } else if (d < f2) { f2 = d; }
+    }
+  }
+  return f2 - f1;
+}
+
+// GGX specular lobe with the visibility term: D G F / (4 NoL NoV).
+float ggxLobe(vec3 N, vec3 V, vec3 L, float rough, float NoV) {
+  float a2 = rough * rough * rough * rough;
+  vec3 H = normalize(L + V);
+  float NoL = max(dot(N, L), 1e-3);
+  float NoH = max(dot(N, H), 0.0);
+  float VoH = max(dot(V, H), 0.0);
+  float dd = NoH * NoH * (a2 - 1.0) + 1.0;
+  float D = a2 / (PI * dd * dd);
+  float k = rough * rough * 0.5;
+  float G = (NoL / (NoL * (1.0 - k) + k)) * (NoV / (NoV * (1.0 - k) + k));
+  float F = 0.02 + 0.98 * pow(1.0 - VoH, 5.0);
+  return D * G * F / (4.0 * NoL * NoV);
 }
 
 void main() {
@@ -404,7 +509,54 @@ void main() {
     }
   }
 
+  // Impact glow: ground fires on land that carries fuel, and the melt lake on the crater floor.
+  vec3 glowEmission = vec3(0.0);
+  float meltCover = 0.0;
+  vec3 glowUp = up;
+  if (uGlowOn > 0.5) {
+    glowUp = normalize(uGlowPos);
+    vec3 gd = vLocal - (uGlowPos - uTileCenter);
+    vec3 gh = gd - glowUp * dot(gd, glowUp);
+    float gr = length(gh);
+    vec3 g1 = normalize(abs(glowUp.z) < 0.9 ? cross(glowUp, vec3(0, 0, 1)) : cross(glowUp, vec3(1, 0, 0)));
+    vec2 gp = vec2(dot(gh, g1), dot(gh, cross(glowUp, g1)));
+    // gr is a tangent-plane distance, which repeats on the far hemisphere.
+    if (dot(up, glowUp) < 0.0) gr = 1e30;
+    if (gr < uGlowFire.y && (uGlowFire.z > 0.0 || uGlowFire.w > 0.0)) {
+      // Fuel: vegetation and built-up land are dark in the imagery; snow, ice and bare sand are bright.
+      float fuel = (1.0 - smoothstep(0.30, 0.62, dot(srgb, vec3(0.2126, 0.7152, 0.0722)))) * (1.0 - water);
+      float ring = smoothstep(uGlowFire.x, uGlowFire.x * 1.15 + 1.0, gr);
+      // The exposure falls towards the ignition radius, so fewer and fewer patches catch fire there.
+      float reach = 1.0 - smoothstep(0.7, 1.0, gr / uGlowFire.y);
+      float n = fireNoise(gp, footprintM);
+      float heat = uGlowFire.z * reach;
+      // The fire starts where the field is highest and eats its way down the field as the burned share grows:
+      // x > 0 is burned ground, x = 0 the fire front, which so moves at about walking speed.
+      float x = n - mix(0.9, 0.22, uGlowFire.w * reach);
+      float burned = smoothstep(0.0, 0.02, x) * ring * fuel;
+      // Flames stand on the front; behind it single trees and blocks keep burning and thin out.
+      float flicker = mix(0.7 + 0.6 * valueNoise(gp / 120.0 + vec2(0.9, -0.6) * uGlowTime), 1.0, smoothstep(0.2, 0.5, footprintM / 120.0));
+      float flames = exp(-max(x, 0.0) / 0.02) * (0.4 + 1.2 * valueNoise(gp / 700.0 + 5.0)) * flicker;
+      float spots = (spotFires(gp / 1500.0, footprintM / 1500.0) + spotFires(gp / 400.0 + 9.0, footprintM / 400.0)) * exp(-max(x, 0.0) / 0.15);
+      glowEmission += uGlowFlame * burned * sqrt(heat) * (0.003 + flames + spots);
+      albedo *= mix(1.0, 0.3, burned);
+    }
+    if (uGlowMeltRadius > 0.0 && gr < uGlowMeltRadius * 1.05) {
+      float edge = uGlowMeltRadius * (0.95 + 0.05 * valueNoise(gp / uGlowMeltRadius * 5.0 + 11.0));
+      meltCover = 1.0 - smoothstep(edge - max(2.0 * footprintM, 0.02 * uGlowMeltRadius), edge, gr);
+      // Crust plates on convection cells of a tenth and a quarter of the lake radius, melt in the cracks between.
+      float cell = uGlowMeltRadius * 0.1;
+      vec2 cp = gp / cell + 0.02 * uGlowTime;
+      float crack = max(0.7 * (1.0 - smoothstep(0.02, 0.08, crackDistance(cp))), 1.0 - smoothstep(0.03, 0.14, crackDistance(cp * 0.37 + 4.0)));
+      crack = mix(crack, 0.12, smoothstep(0.1, 0.4, footprintM / cell));
+      float shimmer = 0.8 + 0.4 * valueNoise(cp * 3.0 + 0.6 * uGlowTime);
+      glowEmission = mix(glowEmission, mix(uGlowPlate, uGlowCrack * shimmer, crack), meltCover);
+      albedo = mix(albedo, vec3(0.03), meltCover);
+    }
+  }
+
   vec3 N = normalize(mix(normalize(vNormalW), up, water) + oceanTilt);
+  N = normalize(mix(N, glowUp, meltCover));
   vec3 V = normalize(transpose(mat3(viewMatrix)) * (-vViewPos));
   vec3 posKm = posW * METER_TO_LENGTH_UNIT + altitudeCorrection * METER_TO_LENGTH_UNIT;
   vec3 skyIrradiance;
@@ -415,24 +567,34 @@ void main() {
   vec3 diffuseAlbedo = albedo * (1.0 - water * fresnelV);
   vec3 radiance = diffuseAlbedo * RECIPROCAL_PI * (sunIrradiance + skyIrradiance);
 
+  // GGX glint; unresolved waves widen the lobe with the pixel footprint.
+  float rough = mix(0.07, 0.28, smoothstep(2e4, 4e6, dist));
   if (water > 0.0) {
-    // GGX glint; unresolved waves widen the lobe with the pixel footprint.
-    float rough = mix(0.07, 0.28, smoothstep(2e4, 4e6, dist));
-    float a2 = rough * rough * rough * rough;
-    vec3 L = sunDirection;
-    vec3 H = normalize(L + V);
-    float NoL = max(dot(N, L), 1e-3);
-    float NoH = max(dot(N, H), 0.0);
-    float VoH = max(dot(V, H), 0.0);
-    float dd = NoH * NoH * (a2 - 1.0) + 1.0;
-    float D = a2 / (PI * dd * dd);
-    float k = rough * rough * 0.5;
-    float G = (NoL / (NoL * (1.0 - k) + k)) * (NoV / (NoV * (1.0 - k) + k));
-    float F = 0.02 + 0.98 * pow(1.0 - VoH, 5.0);
-    vec3 spec = sunIrradiance * (D * G * F / (4.0 * NoL * NoV));
+    vec3 spec = sunIrradiance * ggxLobe(N, V, sunDirection, rough, NoV);
     vec3 skyReflection = skyIrradiance * RECIPROCAL_PI * fresnelV;
     radiance += water * (spec + skyReflection);
   }
+
+  // Light of the bolide head or the fireball: a point light with a soft core of the source radius.
+  if (uGlowOn > 0.5 && uGlowLight.r + uGlowLight.g + uGlowLight.b > 0.0) {
+    vec3 lv = (uGlowLightPos - uTileCenter) - vLocal;
+    float d2 = max(dot(lv, lv), 1.0);
+    vec3 L = lv * inversesqrt(d2);
+    // Land is rough below the pixel size (trees, buildings, relief): facets of all tilts catch a quarter of
+    // a grazing beam on average, where a flat plane catches none. Water stays flat.
+    float facets = 0.5 * (1.0 - water) * smoothstep(-0.01, 0.04, dot(up, L));
+    float cosL = mix(max(dot(N, L), 0.0), 0.25, facets);
+    if (cosL > 0.0) {
+      vec3 e = glowIrradiance(lv, posW);
+      radiance += diffuseAlbedo * RECIPROCAL_PI * e * cosL;
+      if (water > 0.0) {
+        // The lobe is at least as wide as the source looks from here.
+        float roughL = clamp(0.5 * sqrt(uGlowLight.w / d2), rough, 0.6);
+        radiance += water * min(e * max(dot(N, L), 0.0) * ggxLobe(N, V, L, roughL, NoV), vec3(4000.0));
+      }
+    }
+  }
+  radiance += glowEmission;
 
   // City lights on the night side (Black Marble: warm bright pixels over a blue moonlit base).
   float sunUp = dot(up, sunDirection);

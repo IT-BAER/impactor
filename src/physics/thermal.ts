@@ -1,11 +1,14 @@
 // Fireball and thermal radiation, Collins et al. (2005) §5, Eqs. 32-39 and Table 1.
 import { FIREBALL_T_K, J_PER_MT, LUMINOUS_EFFICIENCY, R_EARTH_PAPER_M, STEFAN_BOLTZMANN } from './constants'
+import { bisectDown } from './quantity'
 
 export interface FireballModel {
   radiusM: number
   maxRadiationTimeS: number
   irradiationDurationS: number
   energyJ: number
+  /** eta E, the numerator of Eq. 34. */
+  radiatedEnergyJ: number
 }
 
 /** Eq. 32: fireball radius at the time of maximum radiation. */
@@ -20,6 +23,7 @@ export function fireballModel(energyJ: number, impactVelocityMS: number): Fireba
     maxRadiationTimeS: R / impactVelocityMS, // Eq. 33
     irradiationDurationS: (LUMINOUS_EFFICIENCY * energyJ) / (2 * Math.PI * R * R * STEFAN_BOLTZMANN * FIREBALL_T_K ** 4), // Eq. 35
     energyJ,
+    radiatedEnergyJ: LUMINOUS_EFFICIENCY * energyJ,
   }
 }
 
@@ -82,3 +86,14 @@ export function thermalEffectLines(exposureJM2: number, energyJ: number): string
   }
   return lines
 }
+
+/** Outermost ground distance where the exposure still reaches the scaled threshold; null if it is never reached. */
+export function thresholdRadius(fb: FireballModel, t: ThermalThreshold): number | null {
+  const thr = scaledThreshold(t, fb.energyJ)
+  if (thermalExposure(fb, 1) < thr) return null
+  // The exposure falls with distance: 1/r^2 times a visible fraction that only shrinks.
+  return bisectDown((d) => thermalExposure(fb, d), thr, 1, horizonDistance(fb.radiusM))
+}
+
+/** Lowest ignition threshold of Table 1. */
+export const IGNITION_THRESHOLD_ID = 'trees'

@@ -167,6 +167,37 @@ describe('fronts, zones, timeline, profile', () => {
   })
 })
 
+describe('heat on the ground: ignition radius, radiated energy, melt sheet', () => {
+  const r = run(scenarioOf(caseById('stony1km_sed_r100km').input))
+  it('trees ignite inside the ignition radius and not beyond it', () => {
+    const R = r.fireball!.ignitionRadiusM!.value
+    const line = 'Deciduous trees ignite'
+    expect(physics.effectsAt(r, R * 0.999).thermal!.effects).toContain(line)
+    expect(physics.effectsAt(r, R * 1.001).thermal!.effects).not.toContain(line)
+    // Same Table 1 exposure as second degree burns, so the radius equals that zone.
+    const burn2 = physics.zones(r).find((z) => z.id === 'thermal-burn2')!
+    expect(rel(R, burn2.radiusM)).toBeLessThan(1e-6)
+  })
+  it('the radiated energy is the luminous share of the impact energy and gives the Eq. 35 duration', () => {
+    const fb = r.fireball!
+    expect(rel(fb.radiatedEnergyJ.value, 3e-3 * r.entry.releasedEnergyJ.value)).toBeLessThan(1e-12)
+    const peakW = 2 * Math.PI * fb.radiusM.value ** 2 * 5.67e-8 * 3000 ** 4
+    expect(rel(fb.radiatedEnergyJ.value / peakW, fb.irradiationDurationS.value)).toBeLessThan(1e-12)
+  })
+  it('melt sheet thickness is the melt volume over the transient crater floor, for complex craters with melt only', () => {
+    const c = r.crater!
+    expect(c.morphology).toBe('complex')
+    expect(rel(c.meltSheetThicknessM!.value, (4 * c.meltVolumeM3.value) / (Math.PI * c.transientDiameterM.value ** 2))).toBeLessThan(1e-12)
+    const simple = run(sc(60, 8000, 20_000))
+    expect(simple.crater!.morphology).toBe('simple')
+    expect(simple.crater!.meltSheetThicknessM).toBeNull()
+    const slow = run(sc(1000, 3000, 11_500))
+    expect(slow.crater!.morphology).toBe('complex')
+    expect(slow.crater!.meltVolumeM3.value).toBe(0)
+    expect(slow.crater!.meltSheetThicknessM).toBeNull()
+  })
+})
+
 describe('Collins et al. 2005 Table 6 worked example (1.75 km stony, 20 km/s, 45 deg, crystalline, 200 km)', () => {
   const r = run(sc(1750, 2700, 20_000, 45, 0, 'crystalline'))
   const at = physics.effectsAt(r, 200e3)

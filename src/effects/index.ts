@@ -1,8 +1,9 @@
 import { Group, MathUtils, Matrix4, Vector3 } from 'three'
-import type { CreateImpactVisual, ImpactVisual } from '../contracts'
+import type { CreateImpactVisual, ImpactGlow, ImpactVisual } from '../contracts'
 import { BUDGETS } from './budgets'
 import { createEjecta } from './ejecta'
 import { createEntry, createFlash } from './entry'
+import { fireState, FLAME_RADIANCE, groundLight, groundModel, meltState, type GroundLight } from './ground'
 import { createSharedUniforms, updateLighting } from './materials'
 import { createNoiseTexture } from './noise'
 import type { Part, PartEnv } from './part'
@@ -42,10 +43,20 @@ export const createImpactVisual: CreateImpactVisual = (ctx, result): ImpactVisua
 
   const refresh = (): void => {
     group.matrix.copy(ctx.enu)
-    group.updateWorldMatrix(true, false)
+    // Forced: copying into group.matrix does not flag the world matrix as stale.
+    group.updateWorldMatrix(true, false, true)
     inv.copy(group.matrixWorld).invert()
     ctx.camera.getWorldPosition(camLocal).applyMatrix4(inv)
     sunLocal.copy(ctx.sunDirection).transformDirection(inv)
+  }
+
+  const ground = groundModel(result, schedule)
+  const light: GroundLight = { x: 0, y: 0, z: 0, radiusM: 1, rgb: [0, 0, 0] }
+  const glow: ImpactGlow = {
+    center: new Vector3(),
+    light: { position: new Vector3(), radiusM: 1, intensity: light.rgb },
+    fire: { innerRadiusM: 0, radiusM: 0, strength: 0, charred: 0, radiance: [...FLAME_RADIANCE] },
+    melt: { radiusM: 0, plate: [0, 0, 0], crack: [0, 0, 0] },
   }
 
   let disposed = false
@@ -64,6 +75,16 @@ export const createImpactVisual: CreateImpactVisual = (ctx, result): ImpactVisua
       refresh()
       const d = Math.max(1, camLocal.distanceTo(burst))
       return Math.min(1, Math.max(0, c * (1 - Math.exp((-12 * schedule.flash.scaleM) / d))))
+    },
+    groundGlow(tS: number): ImpactGlow {
+      refresh()
+      groundLight(ground, tS, light)
+      glow.center.setFromMatrixPosition(group.matrixWorld)
+      glow.light.position.set(light.x, light.y, light.z).applyMatrix4(group.matrixWorld)
+      glow.light.radiusM = light.radiusM
+      fireState(ground, tS, glow.fire)
+      meltState(ground, tS, glow.melt)
+      return glow
     },
     dispose(): void {
       if (disposed) return

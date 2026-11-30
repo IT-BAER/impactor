@@ -132,6 +132,7 @@ describe('live EIEP reference cases', () => {
     printed('final_crater_depth', cr?.finalDepthM.value)
     printed('breccia_lens_thickness', cr?.brecciaThicknessM?.value)
     printed('melt_volume', cr?.meltVolumeM3.value)
+    printed('melt_sheet_thickness', cr?.meltSheetThicknessM?.value)
     if (o.crater_shock_melting && cr) cmp('crater_shock_melting', cr.meltVolumeM3.value, 0, 0)
     if (o.crater_type && typeof o.crater_type.raw === 'string' && !KNOWN_GAPS[`${c.id}/crater_type`]) {
       const want = o.crater_type.raw.includes('complex') ? 'complex' : 'simple'

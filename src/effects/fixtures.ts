@@ -76,6 +76,17 @@ function scenario(
   }
 }
 
+/** Fireball with the radiated energy of a 3000 K hemisphere over the irradiation time (Collins et al. 2005, Eq. 35). */
+function fireball(radiusM: number, maxS: number, durationS: number, ignitionM: number | null): NonNullable<ImpactResult['fireball']> {
+  return {
+    radiusM: q(radiusM, 'm'),
+    maxRadiationTimeS: q(maxS, 's'),
+    irradiationDurationS: q(durationS, 's'),
+    radiatedEnergyJ: q(2 * Math.PI * radiusM * radiusM * 5.67e-8 * 3000 ** 4 * durationS, 'J'),
+    ignitionRadiusM: ignitionM === null ? null : q(ignitionM, 'm'),
+  }
+}
+
 function sphereMass(d: number, rho: number): number {
   return (rho * Math.PI * d * d * d) / 6
 }
@@ -125,7 +136,7 @@ function chelyabinsk(): ImpactResult {
     },
     water: null,
     crater: null,
-    fireball: { radiusM: q(270, 'm'), maxRadiationTimeS: q(0.08, 's'), irradiationDurationS: q(2.5, 's') },
+    fireball: fireball(270, 0.08, 2.5, null),
     seismicMagnitude: null,
     tsunami: null,
   }
@@ -163,11 +174,12 @@ function iron50m(): ImpactResult {
       rimHeightM: q(42, 'm'),
       brecciaThicknessM: q(95, 'm'),
       meltVolumeM3: q(2e5, 'm^3'),
+      meltSheetThicknessM: null,
       formationTimeS: q(8, 's'),
       morphology: 'simple',
       onSeafloor: false,
     },
-    fireball: { radiusM: q(690, 'm'), maxRadiationTimeS: q(0.2, 's'), irradiationDurationS: q(12, 's') },
+    fireball: fireball(690, 0.2, 12, 9000),
     seismicMagnitude: q(5.4, ''),
     tsunami: null,
   }
@@ -214,11 +226,12 @@ function stony1km(waterDepthM: number): ImpactResult {
       rimHeightM: q(ocean ? 250 : 340, 'm'),
       brecciaThicknessM: null,
       meltVolumeM3: q(ocean ? 8e9 : 1.5e10, 'm^3'),
+      meltSheetThicknessM: q(ocean ? 135 : 142, 'm'),
       formationTimeS: q(ocean ? 24 : 28, 's'),
       morphology: 'complex',
       onSeafloor: ocean,
     },
-    fireball: { radiusM: q(13_600, 'm'), maxRadiationTimeS: q(2.5, 's'), irradiationDurationS: q(420, 's') },
+    fireball: fireball(13_600, 2.5, 420, 260_000),
     seismicMagnitude: q(ocean ? 7.4 : 7.9, ''),
     tsunami: ocean
       ? {
@@ -266,11 +279,12 @@ function chicxulub(): ImpactResult {
       rimHeightM: q(900, 'm'),
       brecciaThicknessM: null,
       meltVolumeM3: q(2e13, 'm^3'),
+      meltSheetThicknessM: q(3100, 'm'),
       formationTimeS: q(77, 's'),
       morphology: 'complex',
       onSeafloor: false,
     },
-    fireball: { radiusM: q(130_000, 'm'), maxRadiationTimeS: q(25, 's'), irradiationDurationS: q(3600, 's') },
+    fireball: fireball(130_000, 25, 3600, 1_200_000),
     seismicMagnitude: q(10.1, ''),
     tsunami: null,
   }

@@ -2,7 +2,7 @@ import { Mesh, NormalBlending, ShaderMaterial, SphereGeometry, Uniform, type Cub
 import { CIRRUS_TAU_SCALE, CloudMapBaker, LOW_TAU_SCALE, needsRebake, sunDeclinationDeg } from './cloudBake'
 import { createDetailNoiseTexture, DETAIL_PERIOD } from './cloudDetail'
 import { WGS84_A, WGS84_B } from './ellipsoid'
-import { brunetonDefines, brunetonHeader, resolveBruneton, type SharedTileUniforms } from './tileMaterial'
+import { brunetonDefines, brunetonHeader, glowLightGlsl, resolveBruneton, type SharedTileUniforms } from './tileMaterial'
 
 /** Height of the cloud shell above the ellipsoid. */
 export const CLOUD_SHELL_HEIGHT_M = 2500
@@ -28,6 +28,7 @@ uniform vec3 altitudeCorrection;
 uniform float uOpacity;
 uniform samplerCube uCloudMap;
 uniform highp sampler3D uDetail;
+${glowLightGlsl}
 varying vec3 vWorld;
 
 float hgPhase(float cosTheta, float g) {
@@ -88,6 +89,16 @@ void main() {
   float alphaL = max(reflL, 1.0 - exp(-0.25 * tauL / muV));
   float thinL = exp(-0.3 * tauL);
   vec3 colL = (sunL * (1.0 + 0.15 * thinL * max(hg - 1.0, 0.0)) + skyL) * RECIPROCAL_PI * (0.9 * reflL + (alphaL - reflL) * 0.1);
+
+  if (uGlowOn > 0.5) {
+    // Impact light: the layer scatters it from above or from below. Beyond the tangent distance of the layer
+    // (178 km) a light under its horizon is behind the Earth.
+    vec3 lv = uGlowLightPos - vWorld;
+    float d2 = max(dot(lv, lv), 1.0);
+    vec3 L = lv * inversesqrt(d2);
+    float seen = max(smoothstep(-0.04, -0.02, dot(up, L)), 1.0 - smoothstep(2.5e10, 3.5e10, d2));
+    if (seen > 0.0) colL += glowIrradiance(lv, vWorld) * RECIPROCAL_PI * seen * 0.5 * alphaL * (0.25 + 0.5 * abs(dot(N, L)));
+  }
 
   vec3 skyC;
   vec3 sunC = GetSunAndSkyIrradiance(posKm + up * 7.5, normalize(up + sunDirection * 0.1), sunDirection, skyC);

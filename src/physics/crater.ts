@@ -9,6 +9,8 @@ export interface CraterModel {
   rimHeightM: number
   brecciaThicknessM: number | null
   meltVolumeM3: number
+  /** Eq. 31, as printed by the live code for complex craters only. */
+  meltSheetThicknessM: number | null
   complex: boolean
   /** The swarm was wider than the transient crater; the live code then halves D_tc. */
   craterField: boolean
@@ -62,6 +64,7 @@ export function craterModel(inp: CraterInputs): CraterModel {
     rimHeightM: rim,
     brecciaThicknessM: breccia,
     meltVolumeM3: melt,
+    meltSheetThicknessM: complex && melt > 0 ? (4 * melt) / (Math.PI * Dtc * Dtc) : null,
     complex,
     craterField,
   }

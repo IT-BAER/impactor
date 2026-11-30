@@ -35,6 +35,7 @@ export const fixtureResult: ImpactResult = {
     rimHeightM: q(95, 'm'),
     brecciaThicknessM: null,
     meltVolumeM3: q(2.1e7, 'm^3'),
+    meltSheetThicknessM: null,
     formationTimeS: q(13, 's'),
     morphology: 'simple',
     onSeafloor: false,
@@ -43,6 +44,8 @@ export const fixtureResult: ImpactResult = {
     radiusM: q(1800, 'm'),
     maxRadiationTimeS: q(2.6, 's'),
     irradiationDurationS: q(9.5, 's'),
+    radiatedEnergyJ: q(8.9e14, 'J'),
+    ignitionRadiusM: q(21_000, 'm'),
   },
   seismicMagnitude: q(5.9, ''),
   tsunami: {

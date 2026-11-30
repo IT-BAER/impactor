@@ -1,5 +1,6 @@
 import type { Group, Matrix4, PerspectiveCamera, Vector3 } from 'three'
 import type { QualityPreset } from './common'
+import type { ImpactGlow } from './globe'
 import type { Front, ImpactResult } from './impact'
 
 export interface EffectContext {
@@ -19,6 +20,8 @@ export interface ImpactVisual {
   update(tS: number, dtS: number): void
   /** Overall flash brightness 0..1 at the camera, for exposure and the reduced-flash setting. */
   flashIntensity(tS: number): number
+  /** Light and heat on the terrain at tS, for GlobeApi.setImpactGlow; the returned object is reused between calls. */
+  groundGlow(tS: number): ImpactGlow
   dispose(): void
 }
 

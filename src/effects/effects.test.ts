@@ -242,6 +242,33 @@ describe('physical visual quantities', () => {
   })
 })
 
+describe('ground glow', () => {
+  it('reports the light, the fires and the melt lake in world space', () => {
+    const r = fixture('stony1kmLand')
+    const v = createImpactVisual(makeCtx(r), r)
+    const g = v.groundGlow(r.fireball!.maxRadiationTimeS.value)
+    // The ENU frame of makeCtx has its origin at (6378137, 0, 0) and up = +X.
+    expect(g.center.toArray()).toEqual([6378137, 0, 0])
+    expect(g.light.position.x).toBeGreaterThan(6378137)
+    expect(g.light.position.y).toBeCloseTo(0, 6)
+    expect(g.light.position.z).toBeCloseTo(0, 6)
+    expect(g.light.radiusM).toBeGreaterThan(0)
+    expect(g.light.intensity[0]).toBeGreaterThan(g.light.intensity[2])
+    expect(g.fire.radiusM).toBe(r.fireball!.ignitionRadiusM!.value)
+    expect(g.fire.radiance[0]).toBeGreaterThan(g.fire.radiance[2])
+    expect(g.melt.radiusM).toBe(0)
+    const late = v.groundGlow(r.crater!.formationTimeS.value + 600)
+    expect(late).toBe(g)
+    expect(late.melt.radiusM).toBeGreaterThan(0)
+    expect(late.fire.strength).toBeGreaterThan(0)
+    // During entry the light is the head, away from the vertical through ground zero.
+    const head = v.groundGlow(r.entry.profile[Math.floor(r.entry.profile.length / 2)]!.tS)
+    expect(Math.hypot(head.light.position.y, head.light.position.z)).toBeGreaterThan(1)
+    expect(head.light.intensity[1]).toBeGreaterThan(0)
+    v.dispose()
+  })
+})
+
 describe('flash', () => {
   for (const f of effectsFixtures()) {
     it(`${f.id}: 0 before impact, peaks at 0, decays monotonically`, () => {

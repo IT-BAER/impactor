@@ -110,6 +110,7 @@ export function createResultsPanel(container: HTMLElement, opts: ResultsPanelOpt
         qrow('Crater depth (final)', c.finalDepthM),
         qrow('Rim height', c.rimHeightM),
         qrow('Melt volume', c.meltVolumeM3),
+        ...(c.meltSheetThicknessM ? [qrow('Melt sheet thickness', c.meltSheetThicknessM)] : []),
         row('Morphology', `${c.morphology}${c.onSeafloor ? ', on seafloor' : ''}`),
       )
     }

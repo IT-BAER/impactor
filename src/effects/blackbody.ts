@@ -32,7 +32,7 @@ const LUT_MAX_K = 40_000
 const LUT_SIZE = 256
 const lut = new Float32Array(LUT_SIZE * 3)
 const lumLut = new Float64Array(LUT_SIZE)
-const SUN_TEMPERATURE_K = 5772
+export const SUN_TEMPERATURE_K = 5772
 
 for (let i = 0; i < LUT_SIZE; i++) {
   const t = LUT_MIN_K * Math.pow(LUT_MAX_K / LUT_MIN_K, i / (LUT_SIZE - 1))

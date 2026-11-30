@@ -177,6 +177,8 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
     atmosphere.setVolumetricFade(fades.volumetric, fades.volumetricActive)
     cloudShell.material.uniforms.uOpacity!.value = fades.shell
     cloudShell.material.uniforms.uTime!.value += dtS
+    // Wrapped so the float keeps sub-frame resolution.
+    shared.uGlowTime.value = (shared.uGlowTime.value + dtS) % 4096
     cloudShell.visible = fades.shell > 0.001
     const rect = canvas.getBoundingClientRect()
     const { origin, dir } = screenRay(camera, canvas, rect.left + canvas.clientWidth / 2, rect.top + canvas.clientHeight / 2)
@@ -252,6 +254,18 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
     clearScars() {
       scars = []
       tiles.setScars([])
+    },
+    setImpactGlow(glow) {
+      shared.uGlowOn.value = glow ? 1 : 0
+      if (!glow) return
+      shared.uGlowPos.value.copy(glow.center)
+      shared.uGlowLightPos.value.copy(glow.light.position)
+      shared.uGlowLight.value.set(...glow.light.intensity, glow.light.radiusM * glow.light.radiusM)
+      shared.uGlowFire.value.set(glow.fire.innerRadiusM, glow.fire.radiusM, glow.fire.strength, glow.fire.charred)
+      shared.uGlowFlame.value.set(...glow.fire.radiance)
+      shared.uGlowMeltRadius.value = glow.melt.radiusM
+      shared.uGlowPlate.value.set(...glow.melt.plate)
+      shared.uGlowCrack.value.set(...glow.melt.crack)
     },
     captureFrame() {
       // Without preserveDrawingBuffer the canvas is only readable in the task that rendered it.

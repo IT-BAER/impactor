@@ -75,7 +75,10 @@ export const stages: readonly Stage[] = [
     title: 'Crater',
     intro: `<p>Pi-group scaling for the transient crater, then collapse into a simple or complex final crater. Target densities: sedimentary 2500, crystalline
     2700 (live; the paper prints 2750), water 1000 kg/m<sup>3</sup>. If the swarm is wider than the crater, the live code halves the transient
-    diameter instead of only reporting a crater field.</p>`,
+    diameter instead of only reporting a crater field.</p>
+    <p>On the globe a complex crater on land shows a melt lake: the melt volume of Eq. 30 pooled level in the drawn crater bowl. Its look is a visual
+    estimate, not a model result: the surface starts near 2300 K (impact melt is superheated, above 2370 &deg;C in places; Timms et al. 2017, Earth Planet. Sci. Lett. 477, 52)
+    and crusts over within minutes, with melt near 1500 K in the cracks. Simple craters show no lake, because their melt is mixed into the breccia lens.</p>`,
     rows: [
       ['21', '<var>D</var><sub>tc</sub> = 1.161 (&rho;<sub>i</sub>/&rho;<sub>t</sub>)<sup>1/3</sup> <var>L</var><sup>0.78</sup> <var>v</var><sub>i</sub><sup>0.44</sup> <var>g</var><sup>&minus;0.22</sup> sin<sup>1/3</sup>&theta;', ['collins2005'], 'SI units. <var>v</var><sub>i</sub> is the speed after entry. The constant is 1.365 for the cavity in a water layer.'],
       ['25', '<var>d</var><sub>tc</sub> = <var>D</var><sub>tc</sub> / (2&radic;2)', ['collins2005']],
@@ -96,7 +99,14 @@ export const stages: readonly Stage[] = [
     title: 'Fireball and thermal radiation',
     intro: `<p>A fireball forms only when the impact speed is at least 15 km/s. Airbursts have no thermal output in the live calculator and none here.
     Luminous efficiency &eta; = 3&times;10<sup>&minus;3</sup> (uncertain by two orders of magnitude), <var>T</var>* = 3000 K.
-    Exposure is reduced by the horizon (Earth curvature).</p>`,
+    Exposure is reduced by the horizon (Earth curvature).</p>
+    <p>On the globe the fireball lights the terrain and the clouds with the radiated energy &eta;<var>E</var>: the power rises to &eta;<var>E</var>/&tau;<sub>t</sub> at
+    <var>T</var><sub>t</sub> and then decays so that the total stays &eta;<var>E</var>, radiated into the upper half space at the temperature that follows from Eq. 35 (3000 K),
+    and dimmed by the clear air of the atmosphere model. Before the impact the light is the bolide itself, with a tenth of its energy loss rate.
+    Ground fires are drawn on land inside the distance where trees ignite (Table 1) and outside the continuous ejecta blanket. How they develop is a visual
+    estimate, not a model result: they grow into a mass fire within 2 to 3 hours and burn out within about half a day, as the fires at Hiroshima did
+    (U.S. Strategic Bombing Survey 1946); flames radiate near 1500 K; fuel is estimated from the brightness of the imagery, so snow, ice and bare sand do not burn.
+    Smoke is not drawn, and airbursts light no fires, because the model gives them no thermal output.</p>`,
     rows: [
       ['32', '<var>R</var><sub>f</sub> = 0.002 <var>E</var><sup>1/3</sup> (m, <var>E</var> in J)', ['collins2005'], 'Fireball radius at maximum radiation.'],
       ['33', '<var>T</var><sub>t</sub> = <var>R</var><sub>f</sub> / <var>v</var><sub>i</sub>', ['collins2005'], 'Time of maximum radiation.'],
@@ -287,6 +297,7 @@ export const validation = {
     ['Map crater radii, final and transient (unrounded)', '27/27 each', '0.03 %'],
     ['Breccia lens thickness, crater type, no-melt flag', '6/6, 27/27, 6/6', 'within print'],
     ['Melt volume', '21/21', '36.7 % (printed "0.01 km^3")'],
+    ['Melt sheet thickness (complex craters)', '21/21', '2.58 %'],
     ['Thermal: time of maximum, exposure, duration, effect lines, fireball radius', '18/18 each, 21/21', '0.07 %, 0.26 %, 0.18 %, exact, 0.00 %'],
     ['Seismic magnitude, Mercalli range, arrival', '27/27 each', '0.90 %, exact, truncation rule'],
     ['Ejecta arrival, thickness, fragment size', '18/18 each', '0.62 %, 2.18 %, 4.37 %'],
@@ -297,7 +308,7 @@ export const validation = {
     ['Collapse-wave lower amplitude (legacy outputs)', '2/2 applicable rows', 'compared with the truncation interval'],
   ],
   notCompared: `<p><strong>Not compared</strong> (no output field in the simulator): visible fireball radius, apparent size and flux relative to the Sun, sound level, strewn-field ellipse,
-  melt sheet thickness, crater-field note, ejecta deposit type text.</p>
+  crater-field note, ejecta deposit type text.</p>
   <p>The paper's own worked example (Table 6, 1.75 km body) is also checked for energy, final diameter, fireball radius, time of maximum radiation, exposure, seismic arrival,
   magnitude and ejecta arrival. Air blast arrival, overpressure, wind and Mercalli intensity are not asserted against the paper, because they differ by design (later errata, the 2017 air blast
   update, and the ground-impact blast source described under the limits).</p>`,

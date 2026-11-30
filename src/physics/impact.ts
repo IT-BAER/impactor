@@ -6,6 +6,7 @@ import { globalEffects, planetScaleComparisons } from './global'
 import { buildModel, energyMt, type Model } from './model'
 import { q, src } from './quantity'
 import { J_PER_MT } from './constants'
+import { IGNITION_THRESHOLD_ID, THERMAL_THRESHOLDS, thresholdRadius } from './thermal'
 import { rimWaveMaxAmplitude } from './water'
 
 const LIVE = 'live EIEP code'
@@ -114,6 +115,7 @@ export function computeImpact(scenario: Scenario): ImpactResult {
       rimHeightM: q(k.rimHeightM, 'm', c05('(48)')),
       brecciaThicknessM: k.brecciaThicknessM === null ? null : q(k.brecciaThicknessM, 'm', c05('(24)')),
       meltVolumeM3: q(k.meltVolumeM3, 'm^3', c05('(30)', 'no melt below 12 km/s')),
+      meltSheetThicknessM: k.meltSheetThicknessM === null ? null : q(k.meltSheetThicknessM, 'm', c05('(31)', `${LIVE}: printed for complex craters only`)),
       formationTimeS: q(formationTime(k.transientDiameterM), 's', src('melosh1989', 'T = 0.8 sqrt(D/g)', 'not from Collins et al. 2005')),
       morphology: k.complex ? 'complex' : 'simple',
       onSeafloor: m.water !== null,
@@ -121,6 +123,8 @@ export function computeImpact(scenario: Scenario): ImpactResult {
   }
 
   const fb = m.fireball
+  const ignition = THERMAL_THRESHOLDS.find((t) => t.id === IGNITION_THRESHOLD_ID)
+  const ignitionRadius = fb && ignition ? thresholdRadius(fb, ignition) : null
   const res: ImpactResult = {
     scenario,
     regime: m.regime,
@@ -136,6 +140,8 @@ export function computeImpact(scenario: Scenario): ImpactResult {
           radiusM: q(fb.radiusM, 'm', c05('(32)')),
           maxRadiationTimeS: q(fb.maxRadiationTimeS, 's', c05('(33)')),
           irradiationDurationS: q(fb.irradiationDurationS, 's', c05('(35)')),
+          radiatedEnergyJ: q(fb.radiatedEnergyJ, 'J', c05('(34)', 'luminous efficiency 3e-3 times the impact energy')),
+          ignitionRadiusM: ignitionRadius === null ? null : q(ignitionRadius, 'm', c05('(34), (39), Table 1', 'deciduous trees ignite')),
         }
       : null,
     seismicMagnitude: m.magnitude === null ? null : q(m.magnitude, '', c05('(40)')),
