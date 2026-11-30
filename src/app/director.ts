@@ -1,5 +1,5 @@
 import type { EntrySample, ImpactResult } from '../contracts'
-import { buildSchedule, plumeState, sampleProfile } from '../effects/schedule'
+import { buildSchedule, EARTH_RADIUS_M, plumeState, sampleProfile } from '../effects/schedule'
 
 const ENTRY_TOP_M = 100e3
 const MIN_RANGE_M = 15e3
@@ -119,10 +119,47 @@ export function framingRangeM(result: ImpactResult, frame: Frame = DEFAULT_FRAME
 
 /** Simulation window: from the top of the atmosphere to the end of the slowest visible process. */
 export function simulationWindowS(result: ImpactResult): { startS: number; endS: number } {
-  const first = result.entry.profile[0]?.tS ?? -10
-  const startS = Math.min(-3, first - 2)
+  const p0 = result.entry.profile[0]
+  const first = p0?.tS ?? -10
+  // The intact body flies in from space for ten of its diameters, so a large one is seen coming (2 s to 60 s).
+  const approachS = p0 && p0.velocityMS > 0 ? clamp((10 * p0.diameterM) / p0.velocityMS, 2, 60) : 2
+  const startS = Math.min(-3, first - approachS)
   const endS = result.tsunami ? 24 * 3600 : 6 * 3600
   return { startS, endS }
+}
+
+/** Smallest body that gets an approach shot: below this it crosses the frame in well under a second. */
+const APPROACH_MIN_DIAMETER_M = 5e3
+
+export interface ApproachShot {
+  /** Ground point under the aim point: bearing and great-circle distance from the target. */
+  bearingDeg: number
+  groundDistanceM: number
+  rangeM: number
+  view: FramingView
+  /** Simulation time at which the camera leaves for the main framing, just before entry. */
+  endS: number
+}
+
+/**
+ * Side view of the intact body flying in, aimed where it is halfway through its approach, at seven diameters so
+ * it crosses the frame; null for bodies too small to see.
+ */
+export function approachShot(result: ImpactResult): ApproachShot | null {
+  const p0 = result.entry.profile[0]
+  if (!p0 || p0.diameterM < APPROACH_MIN_DIAMETER_M || !(p0.velocityMS > 0)) return null
+  const tAim = (simulationWindowS(result).startS + p0.tS) / 2
+  const path = buildSchedule(result, () => null).path
+  const p = path.point(path.lengthAtAltitude(p0.altitudeM) + p0.velocityMS * (p0.tS - tAim), [0, 0, 0])
+  const h = Math.hypot(p[0], p[1])
+  const zc = p[2] + EARTH_RADIUS_M
+  return {
+    bearingDeg: (((Math.atan2(p[0], p[1]) / DEG) % 360) + 360) % 360,
+    groundDistanceM: EARTH_RADIUS_M * Math.atan2(h, zc),
+    rangeM: clamp(7 * p0.diameterM, MIN_RANGE_M, MAX_RANGE_M),
+    view: { headingDeg: (result.scenario.entry.azimuthDeg + 90) % 360, pitchDeg: -8, targetHeightM: Math.hypot(h, zc) - EARTH_RADIUS_M },
+    endS: p0.tS - 0.5,
+  }
 }
 
 export interface FramingView {

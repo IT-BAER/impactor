@@ -2,7 +2,7 @@
 // Powers, radii and volumes come from the ImpactResult; VISUAL_ constants cover what the physics core has no value for.
 import type { EntrySample, ImpactResult } from '../contracts'
 import { blackbodyLuminanceRel, blackbodyRadiance, blackbodyRgb, SUN_TEMPERATURE_K } from './blackbody'
-import { flashCurve, headGlowRadiusM, headPowerW, headTemperatureK, LUMINOUS_EFFICIENCY, plumeState, sampleProfile, UNITS_PER_W_M2, veilShare, type Schedule } from './schedule'
+import { EARTH_RADIUS_M, flashCurve, G, headGlowRadiusM, headPowerW, headTemperatureK, LUMINOUS_EFFICIENCY, plumeState, sampleProfile, UNITS_PER_W_M2, veilShare, visualFireball, type Schedule } from './schedule'
 
 const STEFAN_BOLTZMANN = 5.670374e-8
 
@@ -37,6 +37,8 @@ export interface GroundModel {
   burst: { jSr: number; temperatureK: number; radiusM: number } | null
   fire: { innerRadiusM: number; radiusM: number; igniteEndS: number } | null
   melt: { radiusM: number; startS: number } | null
+  /** Rock-vapour atmosphere of a giant impact: radiating temperature and how long its energy lasts. */
+  vapor: { temperatureK: number; glowS: number } | null
 }
 
 export interface GroundLight {
@@ -59,6 +61,17 @@ export interface FireState {
   charred: number
   /** Vertical optical depth of the smoke over the burning ring. */
   smokeTau: number
+}
+
+export interface VaporState {
+  /** Great-circle distance of the front of the rock-vapour layer from ground zero (m); 0 = none. */
+  frontM: number
+  /** Effective temperature of its top (K); 0 = none. */
+  temperatureK: number
+  /** Opacity 0..1; by Kirchhoff's law equal to its emissivity, so it clears as it stops glowing. */
+  opacity: number
+  /** Emitted radiance of its top, linear RGB in globe radiance units. */
+  radiance: [number, number, number]
 }
 
 export interface VeilState {
@@ -98,10 +111,12 @@ export function groundModel(result: ImpactResult, schedule: Schedule): GroundMod
     const decayS = Math.max(tMaxS, fb.irradiationDurationS.value - (2 / 3) * tMaxS)
     const peakW = fb.radiatedEnergyJ.value / ((2 / 3) * tMaxS + decayS)
     const R = fb.radiusM.value
+    // A giant impact's rock-vapour layer takes over at the handover; the rest of the energy radiates from it.
+    const shownS = visualFireball(result)!.irradiationDurationS.value
     fireball = {
       peakW,
       tMaxS,
-      decayS,
+      decayS: Math.max(tMaxS, Math.min(decayS, shownS - (2 / 3) * tMaxS)),
       // A hemisphere of the fireball radius that radiates the peak power (Collins et al. 2005, Eq. 35).
       temperatureK: Math.pow(peakW / (2 * Math.PI * R * R * STEFAN_BOLTZMANN), 0.25),
     }
@@ -133,7 +148,10 @@ export function groundModel(result: ImpactResult, schedule: Schedule): GroundMod
     melt = { radiusM: R * Math.min(MELT_MAX_RADIUS_FRAC, frac), startS: crater.formationTimeS.value }
   }
 
-  return { schedule, profile, fireball, burst, fire, melt }
+  const v = result.vapor
+  const vapor = v ? { temperatureK: v.temperatureK.value, glowS: v.glowS.value } : null
+
+  return { schedule, profile, fireball, burst, fire, melt, vapor }
 }
 
 /** Time shape of the fireball power: square-root rise to 1 at the thermal maximum, then exponential decay. */
@@ -242,6 +260,33 @@ export function veilState(g: GroundModel, tS: number, out: VeilState): VeilState
     addLight(out.radiance, fb.temperatureK, (UNITS_PER_W_M2 * efficacyRel(fb.temperatureK) * exitance) / Math.PI)
   }
   return out
+}
+
+/** Share of the glow time over which the spent vapour layer fades from view once its energy is radiated. */
+const VAPOR_FADE_SHARE = 0.25
+
+/**
+ * Rock-vapour layer of a giant impact: its front advances with the earliest ejecta, on near-grazing orbits at
+ * sqrt(g R), to the antipode; it radiates as an opaque blackbody until its energy is spent, then fades.
+ */
+export function vaporState(g: GroundModel, tS: number, out: VaporState): VaporState {
+  out.frontM = 0
+  out.temperatureK = 0
+  out.opacity = 0
+  out.radiance.fill(0)
+  const v = g.vapor
+  if (!v || tS <= 0) return out
+  out.frontM = Math.min(Math.PI * EARTH_RADIUS_M, tS * Math.sqrt(G * EARTH_RADIUS_M))
+  out.temperatureK = v.temperatureK
+  out.opacity = vaporEmissivity(v.glowS, tS)
+  blackbodyRadiance(v.temperatureK, out.opacity, out.radiance)
+  return out
+}
+
+/** Emissivity of the rock-vapour layer and what it holds: opaque while its energy lasts, then fading. */
+export function vaporEmissivity(glowS: number, tS: number): number {
+  if (tS <= 0) return 0
+  return tS <= glowS ? 1 : Math.exp(-(tS - glowS) / (VAPOR_FADE_SHARE * glowS))
 }
 
 /** Melt lake on the floor of a complex crater: white hot when the crater has formed, then crust plates with glowing cracks. */

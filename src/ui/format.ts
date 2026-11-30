@@ -30,7 +30,9 @@ export function formatDuration(s: number): string {
   const a = Math.abs(s)
   if (a < 60) return `${sig3(s)} s`
   if (a < 3600) return `${sig3(s / 60)} min`
-  return `${sig3(s / 3600)} h`
+  if (a < 2 * 86400) return `${sig3(s / 3600)} h`
+  if (a < 31_557_600) return `${sig3(s / 86400)} d`
+  return `${sig3(s / 31_557_600)} yr`
 }
 
 export function formatTnt(mt: number): string {
@@ -70,6 +72,8 @@ export function formatQuantity(q: Quantity, system: UnitSystem = 'metric'): stri
       return `${sig3(v)} yr`
     case 'deg':
       return `${sig3(v)}°`
+    case 'K':
+      return `${sig3(v)} K`
     case '':
       return sig3(v)
   }

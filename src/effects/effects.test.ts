@@ -1,9 +1,9 @@
 import { Group, Matrix4, Object3D, PerspectiveCamera, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
-import type { EffectContext, ImpactResult, QualityPreset } from '../contracts'
+import type { EffectContext, ImpactResult, QualityPreset, Quantity, Unit } from '../contracts'
 import { effectsFixtures, fixtureFrontRadiusM } from './fixtures'
 import { createImpactVisual } from './index'
-import { blackbodyLuminanceRel } from './blackbody'
+import { blackbodyLuminanceRel, blackbodyRadiance } from './blackbody'
 import { billboardBasis, capsuleFlux, chainHalfLength, EMISSIVE_DISC_FLUX, EMISSIVE_LINE_FLUX, EMISSIVE_TAIL, emissiveFalloff } from './sprites'
 import { TRAIL_SEG_STRIDE, trailColumn, TrailNodes, trailSegments } from './trail'
 import {
@@ -23,6 +23,10 @@ function fixture(id: string): ImpactResult {
   const f = effectsFixtures().find((x) => x.id === id)
   if (!f) throw new Error(`missing fixture ${id}`)
   return f.result
+}
+
+function q(value: number, unit: Unit): Quantity {
+  return { value, unit, source: { id: 'fixture', note: 'test data' } }
 }
 
 function burnup(): ImpactResult {
@@ -172,6 +176,27 @@ describe('physical visual quantities', () => {
     expect(visualFireball(fixture('iron50m'))).toEqual(fixture('iron50m').fireball)
   })
 
+  it('a giant impact hands the fireball glow to the rock-vapour layer once its front passes the fireball', () => {
+    const r = structuredClone(fixture('chicxulub10km'))
+    const fb = r.fireball!
+    fb.radiusM.value = 6.8e6
+    fb.maxRadiationTimeS.value = 340
+    fb.irradiationDurationS.value = 88_000
+    expect(visualFireball(r)!.irradiationDurationS.value).toBe(88_000)
+    r.vapor = {
+      energyJ: q(1.2e27, 'J'),
+      temperatureK: q(2300, 'K'),
+      glowS: q(1.5e6, 's'),
+      oceanShare: q(0.25, ''),
+      meltShare: q(0, ''),
+    }
+    const handoverS = 6.8e6 / Math.sqrt(9.81 * 6_371_000)
+    expect(visualFireball(r)!.irradiationDurationS.value).toBeCloseTo(handoverS, 6)
+    expect(visualFireball(r)!.radiusM).toEqual(fb.radiusM)
+    const plume = buildSchedule(r, fixtureFrontRadiusM(r)).plume!
+    expect(plumeState(plume, 1200).temperatureK).toBeLessThan(2500)
+  })
+
   it('a water layer far thinner than the impactor has no water phase', () => {
     const r = structuredClone(fixture('stony1kmOcean'))
     r.water!.depthM = 0.75
@@ -266,6 +291,31 @@ describe('ground glow', () => {
     expect(Math.hypot(head.light.position.y, head.light.position.z)).toBeGreaterThan(1)
     expect(head.light.intensity[1]).toBeGreaterThan(0)
     v.dispose()
+  })
+})
+
+describe('ejecta in a rock-vapour atmosphere', () => {
+  it('glow at its temperature in a giant impact and not otherwise', () => {
+    const emitOf = (r: ImpactResult, tS: number) => {
+      const ctx = makeCtx(r)
+      const v = createImpactVisual(ctx, r)
+      v.update(tS, 0)
+      const out: Record<string, number[]> = {}
+      ctx.root.traverse((o) => {
+        const u = (o as Object3D & { material?: { uniforms?: Record<string, { value: Vector3 }> } }).material?.uniforms
+        if (u?.uEmit && (o.name === 'ejecta-curtain' || o.name === 'ejecta-particles')) out[o.name] = u.uEmit.value.toArray()
+      })
+      v.dispose()
+      return out
+    }
+    const plain = fixture('chicxulub10km')
+    const giant = structuredClone(plain)
+    giant.vapor = { energyJ: q(1e27, 'J'), temperatureK: q(2300, 'K'), glowS: q(86_400, 's'), oceanShare: q(0.2, ''), meltShare: q(0, '') }
+    const ref = blackbodyRadiance(2300, 1, [0, 0, 0])
+    const hot = emitOf(giant, 60)
+    expect(hot['ejecta-curtain']![0]).toBeCloseTo(ref[0], 6)
+    expect(hot['ejecta-particles']![1]).toBeCloseTo(ref[1], 6)
+    expect(emitOf(plain, 60)['ejecta-curtain']).toEqual([0, 0, 0])
   })
 })
 

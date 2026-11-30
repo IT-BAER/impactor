@@ -124,6 +124,16 @@ export function createResultsPanel(container: HTMLElement, opts: ResultsPanelOpt
       rows.push(qrow('Fireball radius', r.fireball.radiusM), qrow('Peak radiation at', r.fireball.maxRadiationTimeS), qrow('Irradiation duration', r.fireball.irradiationDurationS))
     }
     if (r.seismicMagnitude) rows.push(qrow('Seismic magnitude', r.seismicMagnitude))
+    if (r.vapor) {
+      const v = r.vapor
+      rows.push(
+        qrow('Rock-vapour atmosphere', v.energyJ),
+        qrow('Glows at', v.temperatureK),
+        qrow('Glows for', v.glowS),
+        row('Ocean evaporated', valueEl(v.oceanShare, `${sig3(100 * v.oceanShare.value)} %`)),
+        row('Surface melted', valueEl(v.meltShare, `${sig3(100 * v.meltShare.value)} %`)),
+      )
+    }
     if (r.water) {
       rows.push(qrow('Water cavity diameter', r.water.cavityDiameterM), qrow('Water cavity depth', r.water.cavityDepthM))
     }

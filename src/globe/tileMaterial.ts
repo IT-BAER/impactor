@@ -68,6 +68,11 @@ export function createSharedTileUniforms(atmosphere = AtmosphereParameters.DEFAU
     // Curved veil: dust radius (m, great circle), dust and smoke vertical optical depth; radiance of hot dust.
     uVeil: new Uniform(new Vector3()),
     uVeilGlow: new Uniform(new Vector3()),
+    // Rock-vapour layer of a giant impact: front distance from ground zero (m; 0 = none) and radiance of its top.
+    uVapor: new Uniform(0),
+    uVaporTemp: new Uniform(0),
+    uVaporOpacity: new Uniform(0),
+    uVaporGlow: new Uniform(new Vector3()),
     // Intact impactor for its shadow: centre (world, m) and radius (m; 0 = none).
     uBody: new Uniform(new Vector4()),
   }

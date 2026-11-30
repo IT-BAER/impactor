@@ -267,7 +267,15 @@ function estimate(value: number, unit: 's' | 'm', eq: string): Quantity {
 export type VisualFireball = Pick<FireballResult, 'radiusM' | 'maxRadiationTimeS' | 'irradiationDurationS'>
 
 export function visualFireball(result: ImpactResult): VisualFireball | null {
-  if (result.fireball) return result.fireball
+  const f = result.fireball
+  if (f) {
+    // Eq. 35 assumes a fireball inside the atmosphere; in a giant impact the rock-vapour layer takes over the
+    // glow once its front, at sqrt(g R), passes the fireball radius.
+    const handoverS = f.radiusM.value / Math.sqrt(G * EARTH_RADIUS_M)
+    if (!result.vapor || f.irradiationDurationS.value <= handoverS) return f
+    const note = 'visual: fireball glow handed over to the rock-vapour layer'
+    return { ...f, irradiationDurationS: { value: handoverS, unit: 's', source: { id: 'citron2022', eq: 'Sec. 4.1.1', note } } }
+  }
   if (result.regime !== 'airburst') return null
   const kt = result.entry.releasedEnergyJ.value / 4.184e12
   if (!(kt > 0)) return null

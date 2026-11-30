@@ -30,8 +30,41 @@ uniform vec4 uGlowFire;
 uniform vec3 uGlowFlame;
 uniform float uGlowTime;
 uniform highp sampler3D uDetail;
+uniform float uVapor;
+uniform float uVaporTemp;
+uniform float uVaporOpacity;
+uniform vec3 uVaporGlow;
 ${veilGlsl}
 varying vec3 vWorld;
+
+// Opaque rock-vapour layer: coverage behind its front, and convective mottling of its top. A few percent of
+// temperature contrast at 2300 K changes the visible radiance by tens of percent (d ln B / d ln T is about 10).
+float vaporCover(float arc) {
+  if (uVapor <= 0.0) return 0.0;
+  if (uVapor > 0.999 * PI * 6371000.0) return 1.0;
+  return 1.0 - smoothstep(uVapor - min(400000.0, 0.3 * uVapor), uVapor, arc);
+}
+// Grey atmosphere: light leaving at view cosine mu comes from optical depth about mu (Eddington-Barbier), where
+// T^4 = 3/4 Teff^4 (tau + 2/3); Wien's law at each channel's wavelength scales the blackbody at Teff to it.
+vec3 vaporLimb(float mu) {
+  float t = pow(0.75 * (mu + 2.0 / 3.0), 0.25);
+  vec3 x = 0.014388 / (vec3(610e-9, 550e-9, 465e-9) * max(uVaporTemp, 1.0));
+  return exp(x * (1.0 - 1.0 / t));
+}
+float vaporCells(vec3 up, float footKm) {
+  float n = 0.0;
+  float amp = 0.5;
+  float freq = 18.0;
+  vec3 drift = vec3(0.0, 0.0, 3e-6 * uGlowTime);
+  for (int i = 0; i < 6; ++i) {
+    float w = 1.0 - smoothstep(0.15, 0.4, footKm * freq / 6371.0);
+    if (w <= 0.0) break;
+    n += w * amp * (texture(uDetail, up * (freq / ${DETAIL_PERIOD.toFixed(1)}) + drift + float(i) * 0.53).r * 2.0 - 1.0);
+    freq *= 2.2;
+    amp *= 0.55;
+  }
+  return exp(0.9 * n);
+}
 
 float hgPhase(float cosTheta, float g) {
   float g2 = g * g;
@@ -44,10 +77,19 @@ void main() {
   float arc = veilArc(up);
   float tD = veilDust(arc);
   float tS = veilSmoke(arc);
-  if (tD + tS < 0.003) discard;
+  // Geometric coverage scales the emitted light (uVaporGlow already holds the emissivity); alpha also takes the opacity.
+  float cover = vaporCover(arc);
+  float vapA = cover * uVaporOpacity;
+  if (tD + tS < 0.003 && vapA <= 0.0) discard;
 
   // Billows and streaks below the shell resolution; each octave fades out before it would alias.
   float footKm = length(fwidth(vWorld)) * 1e-3;
+  float muV = abs(dot(up, normalize(vWorld - cameraPosition)));
+  vec4 vapor = vec4(uVaporGlow * vaporLimb(muV) * vaporCells(up, footKm) * cover, vapA);
+  if (tD + tS < 0.003) {
+    gl_FragColor = vapor;
+    return;
+  }
   float dn = 0.0;
   float amp = 0.5;
   float freq = 160.0;
@@ -68,7 +110,7 @@ void main() {
   float cosV = dot(up, view);
   float mu = max(abs(cosV), 0.05);
   float alpha = 1.0 - exp(-tau / mu);
-  if (alpha < 0.002) discard;
+  if (alpha < 0.002 && vapA <= 0.0) discard;
 
   vec3 posKm = (vWorld + altitudeCorrection) * METER_TO_LENGTH_UNIT;
   vec3 skyL;
@@ -99,7 +141,8 @@ void main() {
   vec3 emitted = uVeilGlow * 4.0 * q * q * q * (tD / tau);
   // Smoke over the fires is lit from below by the flames.
   emitted += uGlowFlame * uGlowFire.z * 0.02 * (tS / tau) * exp(-0.3 * tS);
-  gl_FragColor = vec4(color + emitted * alpha, alpha);
+  // The vapour layer lies above the dust and hides it.
+  gl_FragColor = vec4(color + emitted * alpha, alpha) * (1.0 - vapA) + vapor;
 }
 `)
 

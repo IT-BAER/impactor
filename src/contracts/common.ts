@@ -22,6 +22,7 @@ export type Unit =
   | 'm'
   | 'm/s'
   | 's'
+  | 'K'
   | 'yr'
   | 'Pa'
   | 'J/m^2'

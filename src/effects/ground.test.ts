@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { ImpactResult } from '../contracts'
 import { effectsFixtures, fixtureFrontRadiusM } from './fixtures'
-import { fireballPulse, fireState, groundLight, groundModel, meltState, veilState, type FireState, type GroundLight, type MeltState, type VeilState } from './ground'
-import { buildSchedule, FLAT_HAZE_LIMIT_M, headPowerW, LUMINOUS_EFFICIENCY, plumeState, UNITS_PER_W_M2, veilShare } from './schedule'
+import { fireballPulse, fireState, groundLight, groundModel, meltState, vaporState, veilState, type FireState, type GroundLight, type MeltState, type VaporState, type VeilState } from './ground'
+import { blackbodyRadiance } from './blackbody'
+import { buildSchedule, EARTH_RADIUS_M, FLAT_HAZE_LIMIT_M, G, headPowerW, LUMINOUS_EFFICIENCY, plumeState, UNITS_PER_W_M2, veilShare } from './schedule'
 
 function fixture(id: string): ImpactResult {
   const f = effectsFixtures().find((x) => x.id === id)
@@ -245,5 +246,57 @@ describe('melt lake', () => {
     for (const id of ['iron50m', 'stony1kmOcean', 'airburst20m']) {
       expect(meltState(model(fixture(id)), 5000, melt()).radiusM).toBe(0)
     }
+  })
+})
+
+describe('rock-vapour layer', () => {
+  const qv = (value: number, unit: 'J' | 'K' | 's' | '') => ({ value, unit, source: { id: 't' } })
+  const base = fixture('chicxulub10km')
+  const r: ImpactResult = {
+    ...base,
+    vapor: { energyJ: qv(1e27, 'J'), temperatureK: qv(2300, 'K'), glowS: qv(86400, 's'), oceanShare: qv(0.2, ''), meltShare: qv(0, '') },
+  }
+  const vs = (): VaporState => ({ frontM: 0, temperatureK: 0, opacity: 0, radiance: [0, 0, 0] })
+
+  it('spreads with the earliest ejecta at sqrt(gR) and stops at the antipode', () => {
+    const g = model(r)
+    expect(vaporState(g, 0, vs()).frontM).toBe(0)
+    expect(vaporState(g, 600, vs()).frontM).toBeCloseTo(600 * Math.sqrt(G * EARTH_RADIUS_M), 3)
+    expect(vaporState(g, 1e4, vs()).frontM).toBeCloseTo(Math.PI * EARTH_RADIUS_M, 3)
+  })
+
+  it('glows as a 2300 K blackbody while its energy lasts, then fades', () => {
+    const g = model(r)
+    const ref = blackbodyRadiance(2300, 1, [0, 0, 0])
+    const a = vaporState(g, 3600, vs())
+    expect(lum(a.radiance) / lum(ref)).toBeCloseTo(1, 6)
+    expect(a.temperatureK).toBe(2300)
+    expect(lum(vaporState(g, 2 * 86400, vs()).radiance)).toBeLessThan(0.1 * lum(ref))
+  })
+
+  it('is opaque while it glows and clears as it fades, so no dark shell is left', () => {
+    const g = model(r)
+    expect(vaporState(g, 3600, vs()).opacity).toBe(1)
+    expect(vaporState(g, 3 * 86400, vs()).opacity).toBeLessThan(1e-3)
+    expect(vaporState(model(base), 3600, vs()).opacity).toBe(0)
+  })
+
+  it('is absent without a vapour atmosphere', () => {
+    expect(vaporState(model(base), 3600, vs()).frontM).toBe(0)
+  })
+
+  it('takes over from the fireball, whose light keeps its peak power but ends at the handover', () => {
+    const giant = structuredClone(r)
+    const fb = giant.fireball!
+    fb.radiusM.value = 6.8e6
+    fb.maxRadiationTimeS.value = 340
+    fb.irradiationDurationS.value = 88_000
+    const plain = model({ ...giant, vapor: null }).fireball!
+    const handed = model(giant).fireball!
+    expect(handed.peakW).toBe(plain.peakW)
+    expect(handed.temperatureK).toBe(plain.temperatureK)
+    const handoverS = 6.8e6 / Math.sqrt(G * EARTH_RADIUS_M)
+    expect(handed.decayS).toBeCloseTo(handoverS - (2 / 3) * 340, 6)
+    expect(fireballPulse(handed, 3600)).toBeLessThan(0.01)
   })
 })

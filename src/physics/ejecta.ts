@@ -23,6 +23,15 @@ export function ejectaArrival(distanceM: number): number | null {
   )
 }
 
+/**
+ * Earliest arrival of ejecta at a range on the sphere: the near-grazing orbit at circular speed sqrt(g R), the lower
+ * bound of the orbits of Eqs. 50-52 at any launch angle. Fronts of the hot ejecta of giant impacts use it; the
+ * antipode is reached after pi sqrt(R / g), about 42 min.
+ */
+export function firstArrival(distanceM: number): number {
+  return Math.min(Math.max(distanceM, 0), Math.PI * R_EARTH_M) / Math.sqrt(G_E * R_EARTH_M)
+}
+
 /** Inverse of ejectaArrival (monotone in distance); null before the first arrival or after the 10,000 km limit. */
 export function ejectaDistanceAt(tS: number): number | null {
   if (!(tS > 0)) return null

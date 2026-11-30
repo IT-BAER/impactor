@@ -93,6 +93,20 @@ export interface GlobalEffects {
   source: Source
 }
 
+/** Hot silicate-vapour atmosphere of a giant impact that envelops the Earth. */
+export interface VaporAtmosphere {
+  /** Internal energy of the vapour atmosphere. */
+  energyJ: Quantity
+  /** Effective temperature at which it radiates. */
+  temperatureK: Quantity
+  /** Time to radiate its energy to space from the whole Earth at that temperature. */
+  glowS: Quantity
+  /** Share of the present ocean mass its energy would evaporate (at most 1). */
+  oceanShare: Quantity
+  /** Share of the Earth's surface melted by the impact. */
+  meltShare: Quantity
+}
+
 export interface EnergyComparisons {
   /** Impact energy in Hiroshima bombs (15 kt). */
   hiroshima: Quantity
@@ -121,6 +135,8 @@ export interface ImpactResult {
   comparisons: EnergyComparisons
   /** Planet-scale only: comparisons such as "x times the energy to melt the crust". */
   planetScale: { label: string; ratio: Quantity }[] | null
+  /** Rock-vapour atmosphere; null when it would radiate away before reaching the far side of the Earth. */
+  vapor: VaporAtmosphere | null
   validity: { inModelRange: boolean; warnings: string[] }
 }
 

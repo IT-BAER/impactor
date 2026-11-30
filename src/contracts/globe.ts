@@ -29,6 +29,11 @@ export interface ImpactGlow {
   fire: { innerRadiusM: number; radiusM: number; strength: number; charred: number; radiance: [number, number, number]; smokeTau: number }
   /** Dust veil on the curved Earth out to radiusM from ground zero (great circle): vertical optical depth, radiance while hot. */
   veil: { radiusM: number; tau: number; radiance: [number, number, number] }
+  /**
+   * Rock-vapour layer of a giant impact out to frontM from ground zero (great circle; 0 = none): its effective
+   * temperature (K), its opacity 0..1 (equal to its emissivity) and the radiance it emits.
+   */
+  vapor: { frontM: number; temperatureK: number; opacity: number; radiance: [number, number, number] }
   /** Melt lake on the crater floor (radiusM 0 = none): emitted radiance of the crust plates and of the cracks. */
   melt: { radiusM: number; plate: [number, number, number]; crack: [number, number, number] }
   /** Intact impactor as a sphere for its shadow: centre (world) and radius (0 = none). */

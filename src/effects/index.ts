@@ -4,7 +4,7 @@ import { createBody } from './body'
 import { BUDGETS } from './budgets'
 import { createEjecta } from './ejecta'
 import { createEntry, createFlash } from './entry'
-import { fireState, FLAME_RADIANCE, groundLight, groundModel, meltState, veilState, type GroundLight } from './ground'
+import { fireState, FLAME_RADIANCE, groundLight, groundModel, meltState, vaporState, veilState, type GroundLight } from './ground'
 import { createSharedUniforms, updateLighting } from './materials'
 import { createNoiseTexture } from './noise'
 import type { Part, PartEnv } from './part'
@@ -61,6 +61,7 @@ export const createImpactVisual: CreateImpactVisual = (ctx, result): ImpactVisua
     light: { position: new Vector3(), radiusM: 1, intensity: light.rgb },
     fire: { innerRadiusM: 0, radiusM: 0, strength: 0, charred: 0, radiance: [...FLAME_RADIANCE], smokeTau: 0 },
     veil: { radiusM: 0, tau: 0, radiance: [0, 0, 0] },
+    vapor: { frontM: 0, temperatureK: 0, opacity: 0, radiance: [0, 0, 0] },
     melt: { radiusM: 0, plate: [0, 0, 0], crack: [0, 0, 0] },
     body: { position: new Vector3(), radiusM: 0 },
   }
@@ -94,6 +95,7 @@ export const createImpactVisual: CreateImpactVisual = (ctx, result): ImpactVisua
       fireState(ground, tS, glow.fire)
       meltState(ground, tS, glow.melt)
       veilState(ground, tS, glow.veil)
+      vaporState(ground, tS, glow.vapor)
       body.update({ tS, active: activeEffects(schedule, tS), camLocal })
       const b = body.state
       glow.body.radiusM = b.visible ? body.radiusM : 0

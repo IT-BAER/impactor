@@ -27,11 +27,16 @@ void main() {
   gl_Position = vec4(position.xy, 1.0, 1.0);
 }`
 
+// The adapted store keeps the metered log2 arithmetic mean in alpha, offset so that 0 still means "not initialised".
+const ARITH_BIAS = 64
+
 // Per meter texel: r = w*log2(L), g = w, b = w*min(L, clamp); mipmaps average them to weighted means.
 const meterShader = /* glsl */ `
 uniform sampler2D inputBuffer;
+uniform sampler2D uPrev;
 uniform vec2 uTap;
 uniform float uSpaceLum;
+uniform float uRelSpace;
 uniform float uClampLum;
 varying vec2 vUv;
 
@@ -43,17 +48,20 @@ void main() {
   float c = length((vUv - 0.5) * 2.0);
   // Centre-weighted metering; black space (and starfield) does not count.
   float wc = 1.0 - 0.7 * smoothstep(0.2, 1.2, c);
+  // Space is also what lies far below the last metered mean: the faint glare around a glowing planet.
+  float prevA = texture(uPrev, vec2(0.5)).a;
+  float space = prevA > 0.5 ? max(uSpaceLum, uRelSpace * exp2(prevA - ${ARITH_BIAS.toFixed(1)})) : uSpaceLum;
   vec3 acc = vec3(0.0);
   for (int i = 0; i < 4; ++i) {
     vec2 o = vec2(i == 1 || i == 3 ? 1.0 : -1.0, i >= 2 ? 1.0 : -1.0) * uTap;
     float L = lum(vUv + o);
-    float w = wc * smoothstep(uSpaceLum, uSpaceLum * 10.0, L);
+    float w = wc * smoothstep(space, space * 10.0, L);
     acc += vec3(w * log2(max(L, 1e-8)), w, w * min(L, uClampLum));
   }
   gl_FragColor = vec4(acc * 0.25, 1.0);
 }`
 
-// r = adapted EV, g = metered log2 luminance, b = target EV, a = 1 once initialised.
+// r = adapted EV, g = metered log2 luminance, b = target EV, a = log2 arithmetic mean + ARITH_BIAS (0 = none yet).
 const adaptShader = /* glsl */ `
 uniform sampler2D uMeter;
 uniform sampler2D uPrev;
@@ -77,8 +85,8 @@ void main() {
   vec4 prev = texture(uPrev, vec2(0.5));
   bool valid = prev.a > 0.5;
   if (m.g < 1e-5) {
-    // Nothing but space in view: hold the exposure.
-    gl_FragColor = valid ? prev : vec4(uMaxEv, 0.0, uMaxEv, 1.0);
+    // Nothing but space in view: hold the exposure and forget the mean, so a darker scene is metered again.
+    gl_FragColor = valid ? vec4(prev.rgb, 1.0) : vec4(uMaxEv, 0.0, uMaxEv, 1.0);
     return;
   }
   float logAvg = m.r / m.g;
@@ -95,7 +103,7 @@ void main() {
     float tau = d > 0.0 ? uTauBrighten : mix(uTauDarken, uTauFlash, smoothstep(uFlashEv * 0.5, uFlashEv, -d));
     ev = uDt > 0.0 ? cur + d * (1.0 - exp(-uDt / tau)) : cur;
   }
-  gl_FragColor = vec4(ev, meter, target, 1.0);
+  gl_FragColor = vec4(ev, meter, target, max(logArith + ${ARITH_BIAS.toFixed(1)}, 1.0));
 }`
 
 function target(w: number, h: number, mip: boolean): WebGLRenderTarget {
@@ -142,8 +150,11 @@ export class AutoExposurePass extends Pass {
       fragmentShader: meterShader,
       uniforms: {
         inputBuffer: new Uniform<Texture | null>(null),
+        uPrev: new Uniform<Texture | null>(null),
         uTap: new Uniform(new Vector2(0.25 / METER_W, 0.25 / METER_H)),
         uSpaceLum: new Uniform(1e-6),
+        // Ten stops below the mean: night ground beside a sunlit limb still counts, glare in space does not.
+        uRelSpace: new Uniform(1e-3),
         uClampLum: new Uniform(64),
       },
       blending: NoBlending,
@@ -182,6 +193,7 @@ export class AutoExposurePass extends Pass {
 
   override render(renderer: WebGLRenderer, inputBuffer: WebGLRenderTarget, _out: WebGLRenderTarget, deltaTime = 0): void {
     this.meterMaterial.uniforms.inputBuffer!.value = inputBuffer.texture
+    this.meterMaterial.uniforms.uPrev!.value = this.adaptRT[this.current]!.texture
     this.fullscreenMaterial = this.meterMaterial
     renderer.setRenderTarget(this.meterRT)
     renderer.render(this.scene, this.camera)

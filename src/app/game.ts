@@ -22,7 +22,8 @@ import { createResultsPanel } from '../ui/panels/results'
 import { createTimelineBar } from '../ui/panels/timeline'
 import { createTopBar } from '../ui/panels/topbar'
 import { gpuName, initialQuality, QualityGovernor, readStoredQuality, storeQuality } from './autoQuality'
-import { type Frame, framingRangeM, framingView, postBurstShot, simulationWindowS } from './director'
+import { destinationPoint } from './geodesy'
+import { approachShot, type Frame, framingRangeM, framingView, postBurstShot, simulationWindowS } from './director'
 import { createTargetMarker } from './marker'
 import { startTsunami, type TsunamiRun } from './tsunami'
 import { createPathLine } from './pathLine'
@@ -406,7 +407,8 @@ export async function startGame(app: HTMLElement): Promise<void> {
   }
 
   // Second camera shot after the burst, framed when it fires; dropped once the user has moved the camera since launch.
-  let shot: { result: ImpactResult; point: GeoPoint; atS: number } | null = null
+  // main: the move from the approach shot to the main framing, followed by the post-burst shot if there is one.
+  let shot: { result: ImpactResult; point: GeoPoint; atS: number; main: boolean } | null = null
   let cameraTouched = false
   let launchGen = 0
   async function launch(): Promise<void> {
@@ -426,7 +428,9 @@ export async function startGame(app: HTMLElement): Promise<void> {
     const src = result.tsunami && result.scenario.target.waterDepthM > 0 ? result.tsunami : null
     const waveStart = src ? startTsunami(globe, src, () => elevation.globalGrid()).then((run) => ({ run }), (error: Error) => ({ error })) : null
     const frame = measureFrame()
-    await globe.flyTo(point, framingRangeM(result, frame), 2.5, framingView(result, frame))
+    const approach = approachShot(result)
+    if (approach) await globe.flyTo(destinationPoint(point, approach.bearingDeg, approach.groundDistanceM), approach.rangeM, 2.5, approach.view)
+    else await globe.flyTo(point, framingRangeM(result, frame), 2.5, framingView(result, frame))
     if (gen !== launchGen) {
       void waveStart?.then((w) => 'run' in w && w.run.dispose())
       return
@@ -472,7 +476,7 @@ export async function startGame(app: HTMLElement): Promise<void> {
     }
     if (!result.validity.inModelRange) showStatus(result.validity.warnings[0] ?? 'This impact is outside the range of the scaling laws.', 9000)
     const s = postBurstShot(result)
-    shot = s ? { result, point, atS: s.atS } : null
+    shot = approach ? { result, point, atS: approach.endS, main: true } : s ? { result, point, atS: s.atS, main: false } : null
     cameraTouched = false
     clock.play()
   }
@@ -628,10 +632,17 @@ export async function startGame(app: HTMLElement): Promise<void> {
     }
     const step = clock.tick(Math.min(dtS, 0.25))
     if (shot && active && clock.tS >= shot.atS) {
-      const { result, point } = shot
+      const { result, point, main } = shot
       shot = null
-      const s = cameraTouched ? null : postBurstShot(result, measureFrame())
-      if (s) void globe.flyTo(point, s.rangeM, s.durationS, s.view)
+      if (main) {
+        const frame = measureFrame()
+        if (!cameraTouched) void globe.flyTo(point, framingRangeM(result, frame), 2.5, framingView(result, frame))
+        const next = postBurstShot(result, frame)
+        shot = next ? { result, point, atS: next.atS, main: false } : null
+      } else {
+        const s = cameraTouched ? null : postBurstShot(result, measureFrame())
+        if (s) void globe.flyTo(point, s.rangeM, s.durationS, s.view)
+      }
     }
     if (active) globe.setDate(activeEpochMs + clock.tS * 1000)
     globe.sunDirection(sun)

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { ImpactResult } from '../contracts'
 import { fixtureResult } from '../ui/fixtures'
-import { buildSchedule, plumeState } from '../effects/schedule'
-import { type FramingView, framingRangeM, framingView, postBurstShot, simulationWindowS } from './director'
+import { buildSchedule, EARTH_RADIUS_M, plumeState } from '../effects/schedule'
+import { approachShot, type FramingView, framingRangeM, framingView, postBurstShot, simulationWindowS } from './director'
 
 const q = (value: number) => ({ value, unit: 'm' as const, source: { id: 't' } })
 const variant = (patch: Partial<ImpactResult>): ImpactResult => ({ ...fixtureResult, ...patch })
@@ -36,11 +36,42 @@ describe('framingRangeM', () => {
   })
 })
 
+describe('approachShot', () => {
+  const body = (diameterM: number) =>
+    variant({ entry: { ...fixtureResult.entry, profile: [{ tS: -7, altitudeM: 1e5, velocityMS: 2e4, diameterM, energyLossJPerM: 0 }] } })
+
+  it('is skipped for bodies too small to see', () => {
+    expect(approachShot(body(2e3))).toBeNull()
+  })
+
+  it('aims at the body halfway through its approach and hands over before entry', () => {
+    const r = body(20e3)
+    const shot = approachShot(r)!
+    expect(shot).not.toBeNull()
+    const s = buildSchedule(r, () => null)
+    const tMid = (simulationWindowS(r).startS + -7) / 2
+    const p = s.path.point(s.path.lengthAtAltitude(1e5) + 2e4 * (-7 - tMid), [0, 0, 0])
+    const rad = Math.hypot(p[0], p[1], p[2] + EARTH_RADIUS_M)
+    expect(shot.view.targetHeightM).toBeCloseTo(rad - EARTH_RADIUS_M, -1)
+    expect(shot.groundDistanceM).toBeCloseTo(EARTH_RADIUS_M * Math.atan2(Math.hypot(p[0], p[1]), p[2] + EARTH_RADIUS_M), -1)
+    expect(shot.bearingDeg).toBeCloseTo(((Math.atan2(p[0], p[1]) * 180) / Math.PI + 360) % 360, 6)
+    expect(shot.rangeM).toBe(7 * 20e3)
+    expect(shot.endS).toBeLessThan(-7)
+  })
+})
+
 describe('simulationWindowS', () => {
   it('starts before the first entry sample and runs a day when a tsunami exists', () => {
     const r = variant({ entry: { ...fixtureResult.entry, profile: [{ tS: -9, altitudeM: 1e5, velocityMS: 2e4, diameterM: 100, energyLossJPerM: 0 }] } })
     expect(simulationWindowS(r)).toEqual({ startS: -11, endS: 86400 })
     expect(simulationWindowS(variant({ tsunami: null })).endS).toBe(21600)
+  })
+
+  it('gives a large body a longer approach, ten diameters of flight, at most a minute', () => {
+    const body = (diameterM: number) =>
+      variant({ entry: { ...fixtureResult.entry, profile: [{ tS: -7, altitudeM: 1e5, velocityMS: 2e4, diameterM, energyLossJPerM: 0 }] } })
+    expect(simulationWindowS(body(20e3)).startS).toBeCloseTo(-17, 9)
+    expect(simulationWindowS(body(500e3)).startS).toBeCloseTo(-67, 9)
   })
 })
 

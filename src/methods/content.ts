@@ -39,6 +39,14 @@ computes, the equations behind each number, how it was checked, where it stops b
   ${src('adamsky1994')}, and the recorded impact nearest in energy on a logarithmic scale: Chelyabinsk 2013, about 0.5 Mt
   ${src('brown2013')}; Tunguska 1908, 3-5 Mt ${src('boslough2008')}; Meteor Crater, about 9 Mt ${src('melosh2005')}; Chicxulub,
   about 10<sup>23</sup> J ${src('morgan2022')}. These energies are uncertain by tens of percent (Chicxulub by an order of magnitude).</li>
+  <li><strong>Rock-vapour atmosphere</strong> (giant impacts): the energy left in the hot silicate vapour follows the fit
+  8.29&times;10<sup>-9</sup> E<sup>1.23</sup> J for 45 degree impacts, which puts 1 to 21 % of the impact energy into it
+  ${src('citron2022')}. It wraps the Earth, radiating at about 2300 K (at least 1500 K), and glows until that energy is radiated
+  to space; its front advances with the earliest ejecta, on near-grazing orbits at sqrt(gR), and reaches the far side after
+  about 42 min ${src('collins2005')}. It is shown only when it would glow longer than that. 5&times;10<sup>27</sup> J
+  evaporates one ocean mass; the melted share of the surface is interpolated in log energy between the paper's 1500 km run
+  (melt only near the impact) and its 2700 km run (the whole surface melts). The fit is extrapolated below the paper's
+  smallest run, as the paper itself does for its 710 km estimate.</li>
 </ul>
 
 <h3>What it does not compute</h3>

@@ -260,7 +260,7 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
     },
     setImpactGlow(glow) {
       shared.uGlowOn.value = glow ? 1 : 0
-      veilShell.visible = glow !== null && glow.veil.tau + glow.fire.smokeTau > 0.003
+      veilShell.visible = glow !== null && (glow.veil.tau + glow.fire.smokeTau > 0.003 || glow.vapor.frontM * glow.vapor.opacity > 0)
       if (!glow) {
         shared.uBody.value.w = 0
         return
@@ -276,6 +276,10 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
       shared.uVeil.value.set(glow.veil.radiusM, glow.veil.tau, glow.fire.smokeTau)
       shared.uBody.value.set(glow.body.position.x, glow.body.position.y, glow.body.position.z, glow.body.radiusM)
       shared.uVeilGlow.value.set(...glow.veil.radiance)
+      shared.uVapor.value = glow.vapor.frontM
+      shared.uVaporTemp.value = glow.vapor.temperatureK
+      shared.uVaporOpacity.value = glow.vapor.opacity
+      shared.uVaporGlow.value.set(...glow.vapor.radiance)
     },
     captureFrame() {
       // Without preserveDrawingBuffer the canvas is only readable in the task that rendered it.

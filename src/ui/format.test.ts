@@ -39,6 +39,11 @@ describe('formatQuantity', () => {
     expect(formatQuantity(q(4.567, 's'), 'metric')).toBe('4.57 s')
     expect(formatQuantity(q(150, 's'), 'metric')).toBe('2.50 min')
     expect(formatQuantity(q(7200, 's'), 'metric')).toBe('2.00 h')
+    expect(formatQuantity(q(3 * 86400, 's'), 'metric')).toBe('3.00 d')
+    expect(formatQuantity(q(2 * 31_557_600, 's'), 'metric')).toBe('2.00 yr')
+  })
+  it('temperatures in kelvin', () => {
+    expect(formatQuantity(q(2300, 'K'), 'metric')).toBe('2300 K')
   })
   it('pressure kPa or psi', () => {
     expect(formatQuantity(q(50000, 'Pa'), 'metric')).toBe('50.0 kPa')

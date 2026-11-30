@@ -1,6 +1,7 @@
 // Global effects by energy class and planet-scale comparisons (docs/science/global-effects.md §1.4, §2).
-import type { EnergyComparisons, GlobalEffects, Quantity } from '../contracts'
-import { J_PER_KT, J_PER_MT } from './constants'
+import type { EnergyComparisons, GlobalEffects, Quantity, VaporAtmosphere } from '../contracts'
+import { J_PER_KT, J_PER_MT, R_EARTH_M, STEFAN_BOLTZMANN } from './constants'
+import { firstArrival } from './ejecta'
 import { q, src } from './quantity'
 
 interface Band {
@@ -41,6 +42,36 @@ const COMPARISONS: readonly { label: string; energyJ: number; sourceId: string; 
 
 export function planetScaleComparisons(energyJ: number): { label: string; ratio: Quantity }[] {
   return COMPARISONS.map((c) => ({ label: c.label, ratio: q(energyJ / c.energyJ, '', src(c.sourceId, c.eq, c.note)) }))
+}
+
+/** Energy to evaporate one present ocean mass, 1.4e21 kg (Citron and Stewart 2022, Sec. 4.1.1). */
+const OCEAN_VAPORISATION_J = 5e27
+/** Effective radiating temperature of the rock-vapour atmosphere (Citron and Stewart 2022, Sec. 4.1.1). */
+const VAPOR_TEMPERATURE_K = 2300
+/** Largest share of the impact energy left in the post-impact atmosphere in the paper's runs (Sec. 4.1.1). */
+const VAPOR_MAX_SHARE = 0.21
+/** Kinetic energies of the paper's 0.0012 and 0.006 Earth-mass impactors at 1.5 escape speed (11.186 km/s). */
+const MELT_LOCAL_J = 0.5 * 0.0012 * 5.972e24 * (1.5 * 11_186) ** 2
+const MELT_GLOBAL_J = 0.5 * 0.006 * 5.972e24 * (1.5 * 11_186) ** 2
+
+/**
+ * Rock-vapour atmosphere: internal energy from the 45 degree fit of Citron and Stewart (2022), radiating at 2300 K
+ * from the whole Earth until that energy is gone. Null when it would be gone before the hot ejecta reach the far
+ * side of the Earth; the fit is extrapolated below the paper's 1500 km runs, as the paper does for its 710 km estimate.
+ */
+export function vaporAtmosphere(energyJ: number): VaporAtmosphere | null {
+  const eVap = Math.min(8.29e-9 * Math.max(energyJ, 0) ** 1.23, VAPOR_MAX_SHARE * energyJ)
+  const glowS = eVap / (STEFAN_BOLTZMANN * VAPOR_TEMPERATURE_K ** 4 * 4 * Math.PI * R_EARTH_M ** 2)
+  const spreadS = firstArrival(Math.PI * R_EARTH_M)
+  if (!(glowS > spreadS)) return null
+  const melt = Math.log(Math.max(energyJ, MELT_LOCAL_J) / MELT_LOCAL_J) / Math.log(MELT_GLOBAL_J / MELT_LOCAL_J)
+  return {
+    energyJ: q(eVap, 'J', src('citron2022', 'Sec. 4.1.1', 'fit for 45 degree impacts; 1 to 21 % of the impact energy in the runs')),
+    temperatureK: q(VAPOR_TEMPERATURE_K, 'K', src('citron2022', 'Sec. 4.1.1', 'at least 1500 K (Sec. 2.2)')),
+    glowS: q(glowS, 's', src('citron2022', 'Sec. 4.1.1', 'simple radiative cooling; the paper gives 1 to 100 yr for its runs')),
+    oceanShare: q(Math.min(1, eVap / OCEAN_VAPORISATION_J), '', src('citron2022', 'Sec. 4.1.1', '5e27 J per ocean mass of 1.4e21 kg')),
+    meltShare: q(Math.min(1, melt), '', src('citron2022', 'Sec. 4.1.2', 'linear in log energy from the 1500 km run (melt local) to the 2700 km run (melt global)')),
+  }
 }
 
 /** Yield of the Hiroshima bomb, 15 kt (+-20 %). */

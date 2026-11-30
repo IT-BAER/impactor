@@ -25,7 +25,8 @@ export const DEFAULT_EXPOSURE: ExposureParams = {
   // noon Sahara ~3.6 EV above) are brought back towards the same mid-grey like a camera would.
   toleranceEv: 0.5,
   strength: 1.3,
-  minEv: Math.log2(10) - 4,
+  // Eleven stops: a planet under 2300 K rock vapour shows its colour; 5000 K fireballs stay white.
+  minEv: Math.log2(10) - 11,
   maxEv: Math.log2(10),
   tauBrighten: 1.5,
   tauDarken: 0.8,

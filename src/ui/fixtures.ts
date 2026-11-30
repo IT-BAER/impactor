@@ -68,6 +68,7 @@ export const fixtureResult: ImpactResult = {
     nearestEvent: { name: 'Tunguska', when: '1908', energyJ: q(1.67e16, 'J', { id: 'boslough2008' }), ratio: q(5.2, '', { id: 'boslough2008' }) },
   },
   planetScale: null,
+  vapor: null,
   validity: { inModelRange: true, warnings: ['Fixture data: values are illustrative only.'] },
 }
 

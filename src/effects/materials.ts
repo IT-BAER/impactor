@@ -206,6 +206,7 @@ const SMOKE_FRAG = /* glsl */ `
 ${FRAG_HEAD}
 uniform sampler2D uSmokeAtlas;
 uniform float uSmokeAtlasOn;
+uniform vec3 uEmit;
 void main() {
   #include <logdepthbuf_fragment>
   vec2 q = capsuleUv(vUv, vCap);
@@ -229,7 +230,7 @@ void main() {
   vec3 nrm = normalize(vAxV * sign(vUv.x) * q.x + vSideV * q.y + vToCamV * sqrt(d));
   float lam = clamp(dot(nrm, vSunV) * 0.8 + 0.2, 0.0, 1.0);
   float fwd = pow(max(0.0, dot(-vToCamV, vSunV)), 8.0) * 0.6 * (1.0 - a);
-  vec3 col = vColor.rgb * (uSkyColor * (0.7 + 0.3 * nrm.z) + uSunColor * (lam + fwd));
+  vec3 col = vColor.rgb * (uSkyColor * (0.7 + 0.3 * nrm.z) + uSunColor * (lam + fwd)) + uEmit;
   gl_FragColor = vec4(col * a, a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -328,6 +329,8 @@ function spriteMaterial(vertexShader: string, kind: SpriteKind, shared: SharedUn
       uSmokeAtlas: shared.uSmokeAtlas,
       uSmokeAtlasOn: shared.uSmokeAtlasOn,
       uMinPx: { value: minPx },
+      // Thermal radiance of hot smoke or ejecta (globe radiance units); emissive sprites ignore it.
+      uEmit: { value: new Vector3() },
       ...extra,
     },
   })
@@ -596,8 +599,11 @@ export function depthTwin(m: ShaderMaterial): ShaderMaterial {
   return d
 }
 
-/** Render order of depth twins: after every blended effect (the atmosphere runs as a post pass). */
-export const FX_DEPTH_ORDER = 10
+/**
+ * Render order of depth twins: after every blended effect (the atmosphere runs as a post pass) and before the
+ * globe's cloud (10) and veil (11) shells, so depth decides whether a shell covers an effect.
+ */
+export const FX_DEPTH_ORDER = 9
 
 /** Dust trail tube (TrailTube in trail.ts); uCamLocal and uTime are set by the owner every update. */
 export function trailMaterial(shared: SharedUniforms, albedoHigh: readonly number[], albedoLow: readonly number[]): ShaderMaterial {
@@ -674,6 +680,7 @@ uniform float uStreak;
 uniform float uPhase;
 uniform float uRays[SHEET_RAYS];
 uniform float uRayAmp;
+uniform vec3 uEmit;
 ${SURFACE_VARYINGS}
 void main() {
   #include <logdepthbuf_fragment>
@@ -722,7 +729,7 @@ void main() {
   return;
   #endif
   if (a < 0.002) discard;
-  vec3 col = uAlbedo * tint * (0.75 + 0.5 * fine) * (uSkyColor + uSunColor * lam);
+  vec3 col = uAlbedo * tint * (0.75 + 0.5 * fine) * (uSkyColor + uSunColor * lam) + uEmit * (0.8 + 0.4 * fine);
   gl_FragColor = vec4(col * a, a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -756,6 +763,8 @@ export function sheetMaterial(shared: SharedUniforms, albedo: Vector3, jag: numb
       uJag: { value: jag },
       uStreak: { value: streak },
       uPhase: { value: 0 },
+      // Thermal radiance of hot ejecta (globe radiance units).
+      uEmit: { value: new Vector3() },
     },
   })
   return premultiplied(m)

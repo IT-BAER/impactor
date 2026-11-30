@@ -1,5 +1,7 @@
 import { Group, Mesh, Vector3 } from 'three'
 import { ballisticMaterial, depthTwin, FX_DEPTH_ORDER, SHEET_RAYS, sheetMaterial } from './materials'
+import { blackbodyRadiance } from './blackbody'
+import { vaporEmissivity } from './ground'
 import type { Frame, Part, PartEnv } from './part'
 import { mulberry32, seedFrom } from './rng'
 import { ballisticTimeS, curtainState, ejectaArrivalS } from './schedule'
@@ -64,6 +66,9 @@ export function createEjecta(env: PartEnv): Part | null {
   curtainDepth.renderOrder = FX_DEPTH_ORDER
   curtain.add(curtainDepth)
   group.add(curtain, particles)
+  // In a giant impact the ejecta fly inside the rock-vapour atmosphere and glow at its temperature.
+  const vapor = env.result.vapor
+  const emit: [number, number, number] = [0, 0, 0]
 
   return {
     object: group,
@@ -71,6 +76,9 @@ export function createEjecta(env: PartEnv): Part | null {
       group.visible = f.active.ejecta
       pMat.uniforms.uTime!.value = f.tS
       pMat.uniforms.uAlpha!.value = 0.55 * e.strength
+      if (vapor) blackbodyRadiance(vapor.temperatureK.value, vaporEmissivity(vapor.glowS.value, f.tS), emit)
+      ;(pMat.uniforms.uEmit!.value as Vector3).set(...emit)
+      ;(cMat.uniforms.uEmit!.value as Vector3).set(...emit)
       const cs = curtainState(e, f.tS, front)
       const u = cMat.uniforms
       u.uR0!.value = cs.baseRadiusM

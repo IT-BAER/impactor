@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { blackbodyRadiance } from '../effects/blackbody'
 import { adaptEv, DEFAULT_EXPOSURE, targetEv } from './exposureMath'
 
 const p = DEFAULT_EXPOSURE
@@ -27,6 +28,15 @@ describe('targetEv', () => {
   it('clamps to the EV range', () => {
     expect(targetEv(-40, p)).toBe(p.maxEv)
     expect(targetEv(40, p)).toBe(p.minEv)
+  })
+
+  it('stops down far enough to show a 2300 K rock-vapour layer below white, but not a 5000 K fireball', () => {
+    const lum = (T: number) => {
+      const [r, g, b] = blackbodyRadiance(T, 1, [0, 0, 0])
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    expect(lum(2300) * 2 ** targetEv(Math.log2(lum(2300)), p)).toBeLessThan(1)
+    expect(lum(5000) * 2 ** targetEv(Math.log2(lum(5000)), p)).toBeGreaterThan(4)
   })
 })
 
