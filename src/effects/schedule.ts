@@ -3,6 +3,7 @@
 // result has no field for a purely visual quantity (cloud lifetimes, drift), a named
 // VISUAL_ constant or a stated kinematic estimate is used instead.
 import type { EntrySample, FireballResult, Front, ImpactResult, Quantity, Regime } from '../contracts'
+import { modelOf } from '../physics/impact'
 import { blackbodyLuminanceRel, SUN_DISC_LUMINANCE } from './blackbody'
 
 export const G = 9.81
@@ -67,6 +68,13 @@ const WILSON_CLOUD_END_S_21KT = 10
 const SHELL_PEAK_ALPHA = 0.16
 /** The shell is a hemisphere in the flat ENU frame; beyond a few hundred km the curved ground breaks that. */
 const SHELL_MAX_M = 400_000
+/**
+ * Cap of the planet-scale transient radius (Eq. 21 extrapolated): rim ejecta, v ~ sqrt(g R_t) at 45 degrees, then
+ * land within 15 % of their flat-ground range (Collins et al. 2005, Eq. 52), so the cone curtain stays meaningful.
+ */
+export const VISUAL_PLANET_TRANSIENT_RADIUS_CAP_M = EARTH_RADIUS_M / 4
+/** Planet-scale ejecta range drawn: the frame's ground z = -r^2 / 2R stays within 4 % of the sphere up to R / 2. */
+export const VISUAL_PLANET_EJECTA_RANGE_M = EARTH_RADIUS_M / 2
 
 export type SubEffect =
   | 'entryHead'
@@ -344,6 +352,8 @@ export interface EjectaParams {
   fallbackFadeS: number
   endS: number
   table: FrontTable | null
+  /** Constant front speed (planet scale: circular speed sqrt(g R)); null = table or flat ballistics. */
+  frontSpeedMS: number | null
 }
 
 export interface WaterParams {
@@ -503,7 +513,26 @@ export function buildSchedule(result: ImpactResult, front: FrontFn): Schedule {
         fallbackFadeS,
         endS: tLand + 5 * fallbackFadeS,
         table,
+        frontSpeedMS: null,
       }
+    }
+  } else if (planet) {
+    // Visual estimate: the Collins Eq. 21 transient crater lies outside the scaling law here. The front runs at the
+    // first arrival D / sqrt(g R) (physics firstArrival), the same front as the rock-vapour layer.
+    const Rt = Math.min(modelOf(result).bareTransientM / 2, VISUAL_PLANET_TRANSIENT_RADIUS_CAP_M)
+    const frontSpeedMS = Math.sqrt(G * EARTH_RADIUS_M)
+    const maxRangeM = Math.min(8 * Rt, VISUAL_PLANET_EJECTA_RANGE_M)
+    const tLand = maxRangeM / frontSpeedMS
+    const fallbackFadeS = Math.max(60, 0.5 * tLand)
+    ejecta = {
+      transientRadiusM: Rt,
+      excavationS: formationTimeS(2 * Rt),
+      maxRangeM,
+      strength: 1,
+      fallbackFadeS,
+      endS: tLand + 5 * fallbackFadeS,
+      table: null,
+      frontSpeedMS,
     }
   }
 
@@ -740,6 +769,7 @@ export function crownHeightM(w: WaterParams, tS: number): number {
 
 /** Arrival time of ejecta at ground range D, from the physics front or ballistic fallback. */
 export function ejectaArrivalS(e: EjectaParams, rangeM: number): number {
+  if (e.frontSpeedMS !== null) return Math.max(0, rangeM) / e.frontSpeedMS
   return e.table?.timeAtRadius(rangeM) ?? ballisticTimeS(rangeM)
 }
 
@@ -767,7 +797,7 @@ export function curtainState(e: EjectaParams, tS: number, front: FrontFn): Curta
   const Rt = e.transientRadiusM
   const t = Math.max(0, tS)
   const rim = Rt * Math.pow(Math.min(1, t / e.excavationS), 0.4)
-  const f = e.table ? front('ejecta', t) : 0.5 * G * t * t
+  const f = e.frontSpeedMS !== null ? e.frontSpeedMS * t : e.table ? front('ejecta', t) : 0.5 * G * t * t
   const baseRadiusM = Math.min(e.maxRangeM, Math.max(rim, f ?? 0))
   const heightM = Math.min(BALLISTIC_TOP_CAP_M, (CURTAIN_TOP_SPEED_RATIO - 1) * 0.5 * G * t * t)
   // The last, thinnest part of the curtain thins out over the final quarter of the modelled range.

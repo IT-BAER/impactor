@@ -1,6 +1,7 @@
 import { Group, Matrix4, Object3D, PerspectiveCamera, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
 import type { EffectContext, ImpactResult, QualityPreset, Quantity, Unit } from '../contracts'
+import { modelOf } from '../physics/impact'
 import { effectsFixtures, fixtureFrontRadiusM } from './fixtures'
 import { createImpactVisual } from './index'
 import { blackbodyLuminanceRel, blackbodyRadiance } from './blackbody'
@@ -11,6 +12,8 @@ import {
   buildSchedule,
   condensationShellAlpha,
   curtainState,
+  EARTH_RADIUS_M,
+  ejectaArrivalS,
   flashCurve,
   plumeState,
   shockShellRadiusM,
@@ -169,6 +172,23 @@ describe('sub-effect timing per regime', () => {
     expect(s.flash.scaleM).toBeCloseTo(0.5e6, 0)
     expect(s.flash.tau2S).toBeCloseTo(1e6 / 20_000, 6)
     expect(on(r, 40)).toContain('flash')
+  })
+
+  it('planet scale: glowing ejecta from a capped Eq. 21 transient crater, front at the circular speed sqrt(gR)', () => {
+    const r = planetScale()
+    const front = fixtureFrontRadiusM(r)
+    const e = buildSchedule(r, front).ejecta!
+    expect(e).not.toBeNull()
+    const Rt = Math.min(modelOf(r).bareTransientM / 2, EARTH_RADIUS_M / 4)
+    expect(e.transientRadiusM).toBeCloseTo(Rt, 3)
+    expect(e.maxRangeM).toBeCloseTo(Math.min(8 * Rt, EARTH_RADIUS_M / 2), 3)
+    expect(e.strength).toBe(1)
+    const vc = Math.sqrt(9.81 * EARTH_RADIUS_M)
+    expect(ejectaArrivalS(e, 2e6)).toBeCloseTo(2e6 / vc, 6)
+    for (const v of [e.excavationS, e.fallbackFadeS, e.endS]) expect(Number.isFinite(v) && v > 0).toBe(true)
+    expect(curtainState(e, 250, front).baseRadiusM).toBeCloseTo(250 * vc, 0)
+    expect(on(r, 60)).toContain('ejecta')
+    expect(on(r, 600)).toContain('ejecta')
   })
 
   it('nothing from the impact is active before entry starts', () => {
@@ -368,7 +388,7 @@ describe('flash', () => {
 })
 
 describe('determinism', () => {
-  for (const f of effectsFixtures()) {
+  for (const f of [...effectsFixtures(), { id: 'planetScale', result: planetScale() }]) {
     it(`${f.id}: state after scrubbing equals a fresh update`, () => {
       const s = buildSchedule(f.result, fixtureFrontRadiusM(f.result))
       const probes = [s.entryStartS * 0.5, -0.2, 0.05, 3, 45, 900]
