@@ -1,12 +1,13 @@
 import { Group, Matrix4, Object3D, PerspectiveCamera, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
 import type { EffectContext, ImpactResult, QualityPreset, Quantity, Unit } from '../contracts'
+import { physics } from '../physics'
 import { modelOf } from '../physics/impact'
 import { effectsFixtures, fixtureFrontRadiusM } from './fixtures'
 import { createImpactVisual } from './index'
 import { blackbodyLuminanceRel, blackbodyRadiance } from './blackbody'
 import { billboardBasis, capsuleFlux, chainHalfLength, EMISSIVE_DISC_FLUX, EMISSIVE_LINE_FLUX, EMISSIVE_TAIL, emissiveFalloff } from './sprites'
-import { TRAIL_SEG_STRIDE, trailColumn, TrailNodes, trailSegments } from './trail'
+import { limitRadiusSlope, TRAIL_SEG_STRIDE, trailColumn, TrailNodes, trailSegments } from './trail'
 import {
   activeEffects,
   buildSchedule,
@@ -15,10 +16,18 @@ import {
   EARTH_RADIUS_M,
   ejectaArrivalS,
   flashCurve,
+  FLAT_HAZE_LIMIT_M,
+  headGlowFluxFactor,
+  headGlowRadiusM,
+  headGlowUncappedRadiusM,
   plumeState,
+  plumeVeilShare,
   shockShellRadiusM,
   type SubEffect,
   trailOpticalDepth,
+  trailRadiusM,
+  VISUAL_GLOW_SCALE_HEIGHTS,
+  VISUAL_TRAIL_WIDTH_FRAC,
   visualFireball,
 } from './schedule'
 
@@ -265,7 +274,9 @@ describe('physical visual quantities', () => {
     const c = fixture('chicxulub10km')
     const pc = buildSchedule(c, fixtureFrontRadiusM(c)).plume!
     expect(pc.ballistic).toBe(true)
-    expect(frac(pc, 0.5)).toBeCloseTo(0.75, 6)
+    // Ballistic dome at the apex: base sqrt(3) H and top H above the fireball radius.
+    const apex = plumeState(pc, pc.liftS + pc.riseS)
+    expect((apex.radiusH - apex.radiusV) / (pc.stabHeightM - pc.burstAltM)).toBeCloseTo(Math.sqrt(3) - 1, 6)
   })
 
   it('the ejecta curtain is optically thick near the crater and fades out before the last ejecta land', () => {
@@ -642,5 +653,172 @@ describe('dust trail tube', () => {
       expect(Math.hypot(seg[e + 4]!, seg[e + 5]!, seg[e + 6]! - st.centerZ)).toBeLessThan(1)
     }
     v.dispose()
+  })
+
+  it('trail dust that a blown-out dome swept away stays gone after the dome settles', () => {
+    const r = fixture('stony1kmLand')
+    const p = buildSchedule(r, fixtureFrontRadiusM(r)).plume!
+    expect(p.ballistic).toBe(true)
+    const ctx = makeCtx(r)
+    const v = createImpactVisual(ctx, r)
+    const drawn = (t: number): number => {
+      v.update(t, 0)
+      let n = 0
+      ctx.root.traverse((o) => {
+        if (o.name === 'entry-dust' && o.visible) n = (o as unknown as { geometry: { instanceCount: number } }).geometry.instanceCount
+      })
+      return n
+    }
+    expect(drawn(-1)).toBeGreaterThan(50)
+    for (const t of [p.liftS + p.riseS, 1800, 7200]) expect(drawn(t)).toBe(0)
+    v.dispose()
+  })
+})
+
+describe('entry glow size ceiling', () => {
+  const big = { tS: 0, altitudeM: 60_000, velocityMS: 20_000, diameterM: 1e6, energyLossJPerM: 1e18 }
+
+  it('caps a 1000 km body at half its diameter plus three scale heights', () => {
+    expect(headGlowUncappedRadiusM(big)).toBeGreaterThan(0.5e6 + 24_000)
+    expect(VISUAL_GLOW_SCALE_HEIGHTS).toBe(3)
+    expect(headGlowRadiusM(big)).toBe(0.5e6 + 24_000)
+  })
+
+  it('leaves a 20 m airburst body unchanged', () => {
+    for (const p of fixture('airburst20m').entry.profile) {
+      expect(headGlowRadiusM(p)).toBe(headGlowUncappedRadiusM(p))
+      expect(headGlowFluxFactor(p)).toBe(1)
+    }
+  })
+
+  it('keeps the dust trail of a 100 km body within its diameter instead of the unbounded blast radius', () => {
+    const s = { tS: 0, altitudeM: 90_000, velocityMS: 20_000, diameterM: 1e5, energyLossJPerM: 4e13 }
+    expect(trailRadiusM(s)).toBe(1e5)
+    const small = { tS: 0, altitudeM: 90_000, velocityMS: 20_000, diameterM: 1000, energyLossJPerM: 4e9 }
+    expect(trailRadiusM(small)).toBeCloseTo(VISUAL_TRAIL_WIDTH_FRAC * Math.sqrt(4e9 / (101_325 * Math.exp(-90_000 / 7400))), 3)
+  })
+
+  it('limits the radius slope along the path from both sides and never widens a node', () => {
+    const len = Float64Array.from([100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 0])
+    const r = Float64Array.from([12, 12, 12, 12, 12, 8, 8, 8, 8, 8, 8])
+    const orig = Float64Array.from(r)
+    limitRadiusSlope(len, r, 0.25)
+    for (let i = 0; i < r.length; i++) expect(r[i]!).toBeLessThanOrEqual(orig[i]! + 1e-12)
+    for (let i = 1; i < r.length; i++) expect(Math.abs(r[i]! - r[i - 1]!)).toBeLessThanOrEqual(0.25 * 10 + 1e-12)
+    expect(r[0]).toBe(12)
+    expect(r[10]).toBe(8)
+  })
+
+  it('restores the removed flux as (uncapped / capped)^2', () => {
+    const ratio = headGlowUncappedRadiusM(big) / headGlowRadiusM(big)
+    expect(headGlowFluxFactor(big)).toBeGreaterThanOrEqual(1)
+    expect(headGlowFluxFactor(big)).toBeCloseTo(ratio * ratio, 9)
+  })
+})
+
+describe('blown-out plume and haze handover', () => {
+  const sched = (r: ImpactResult) => buildSchedule(r, fixtureFrontRadiusM(r))
+  /** stony1kmLand with a fireball below the scale height: a buoyant mushroom over a ground impact. */
+  function buoyantGround(): ImpactResult {
+    const r = structuredClone(fixture('stony1kmLand'))
+    r.fireball!.radiusM.value = 4000
+    return r
+  }
+
+  it('a blown-out plume is a broad ground-centred dome with no stem or vortex cap', () => {
+    for (const id of ['stony1kmLand', 'stony1kmOcean', 'chicxulub10km']) {
+      const p = sched(fixture(id)).plume!
+      expect(p.ballistic).toBe(true)
+      expect(p.stem).toBe(false)
+      const H = p.stabHeightM - p.burstAltM
+      for (const x of [0.1, 0.5, 1, 1.4, 2, 4]) {
+        const st = plumeState(p, p.liftS + x * p.riseS)
+        expect(st.centerZ).toBe(p.burstAltM)
+        expect(st.stemSigma).toBe(0)
+        expect(st.torus).toBe(0)
+        expect(st.radiusH).toBeGreaterThanOrEqual(0.95 * st.radiusV)
+      }
+      // Apex top H above the fireball, fall-back ring out to the ballistic range 2H.
+      const apex = plumeState(p, p.liftS + p.riseS)
+      const r = apex.radiusH - Math.sqrt(3) * H
+      expect(apex.radiusV - r).toBeCloseTo(H, 0)
+      const far = plumeState(p, p.liftS + Math.SQRT2 * p.riseS)
+      expect(far.radiusH - r).toBeGreaterThan(1.99 * H)
+      const down = plumeState(p, p.liftS + 2 * p.riseS)
+      expect(down.radiusV).toBeLessThan(0.5 * apex.radiusV)
+      expect(down.radiusH).toBeGreaterThan(2 * H)
+    }
+  })
+
+  it('a buoyant ground mushroom keeps its stem, vortex cap and stabilisation height', () => {
+    const p = sched(buoyantGround()).plume!
+    expect(p.ballistic).toBe(false)
+    expect(p.stem).toBe(true)
+    const st = plumeState(p, p.stabS)
+    expect(st.centerZ).toBeCloseTo(p.stabHeightM, 6)
+    expect(st.stemSigma).toBeGreaterThan(0)
+    expect(st.torus).toBeGreaterThan(0.8)
+  })
+
+  it('the veil carries all of a ground haze before the flat frame clamps it', () => {
+    for (const r of [fixture('stony1kmLand'), fixture('stony1kmOcean'), fixture('chicxulub10km'), buoyantGround()]) {
+      const p = sched(r).plume!
+      const settled = p.ballistic ? p.stabS + p.riseS : p.stabS
+      for (let t = settled; t < p.endS; t *= 1.1) {
+        const st = plumeState(p, t)
+        if (st.radiusH >= 1.5 * FLAT_HAZE_LIMIT_M) expect(plumeVeilShare(p, st, t)).toBe(1)
+        if (st.radiusH <= FLAT_HAZE_LIMIT_M) expect(plumeVeilShare(p, st, t)).toBe(0)
+      }
+    }
+  })
+
+  it('a rising blown-out dome stays in the volume until its material falls back', () => {
+    const p = sched(fixture('chicxulub10km')).plume!
+    const rising = plumeState(p, 0.95 * p.stabS)
+    expect(rising.radiusH).toBeGreaterThan(1.5 * FLAT_HAZE_LIMIT_M)
+    expect(plumeVeilShare(p, rising, 0.95 * p.stabS)).toBe(0)
+    const t = p.stabS + p.riseS
+    expect(plumeVeilShare(p, plumeState(p, t), t)).toBe(1)
+  })
+
+  it('under a rock-vapour layer the blown-out dome is that layer and hands over to the veil without delay', () => {
+    const r = physics.computeImpact({
+      impactor: { diameterM: 100_000, densityKgM3: 3000 },
+      entry: { velocityMS: 20_000, angleDeg: 45, azimuthDeg: 60 },
+      target: { point: { latDeg: 48.85, lonDeg: 2.35 }, rock: 'crystalline', waterDepthM: 0 },
+    })
+    expect(r.vapor).not.toBeNull()
+    const p = sched(r).plume!
+    expect(p.ballistic).toBe(true)
+    const st = plumeState(p, 300)
+    expect(st.radiusH).toBeGreaterThan(1.5 * FLAT_HAZE_LIMIT_M)
+    expect(plumeVeilShare(p, st, 300)).toBe(1)
+  })
+
+  it('a dome larger than the fireball spreads the fireball glow over its surface instead of multiplying it', () => {
+    const p = sched(fixture('chicxulub10km')).plume!
+    for (const t of [30, 300, 1200]) {
+      const st = plumeState(p, t)
+      expect(st.glowScale).toBeLessThanOrEqual(1)
+      expect(st.glowScale * st.radiusH * Math.max(st.radiusV, p.radiusM)).toBeLessThanOrEqual((1.4 * p.radiusM) ** 2 * 1.0001)
+    }
+    expect(plumeState(p, 300).glowScale).toBeLessThan(0.2)
+    const b = sched(buoyantGround()).plume!
+    expect(plumeState(b, b.stabS).glowScale).toBe(1)
+  })
+
+  it('the 1 km land plume has handed its haze to the veil by T+1800 s', () => {
+    const p = sched(fixture('stony1kmLand')).plume!
+    expect(plumeVeilShare(p, plumeState(p, 1800), 1800)).toBe(1)
+  })
+
+  it('an airburst cloud fades out before it outgrows the flat frame', () => {
+    const r = structuredClone(fixture('airburst20m'))
+    r.entry.releasedEnergyJ.value = 1e4 * 4.184e15
+    for (const res of [fixture('airburst20m'), r]) {
+      const p = sched(res).plume!
+      expect(p.ground).toBe(false)
+      expect(plumeState(p, p.endS).radiusH).toBeLessThan(FLAT_HAZE_LIMIT_M)
+    }
   })
 })

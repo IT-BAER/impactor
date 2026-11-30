@@ -937,6 +937,7 @@ uniform vec3 uStem;
 uniform vec3 uHotCore;
 uniform vec3 uHotEdge;
 uniform float uHotness;
+uniform float uGlowScale;
 uniform vec3 uAlbedo;
 uniform float uPhase;
 uniform float uTorus;
@@ -955,15 +956,17 @@ float fbm(vec3 p) {
   return s / norm;
 }
 
-// Ellipsoid that turns into a vortex ring (toroidal cap) as uTorus goes to 1.
+// Ellipsoid that turns into a vortex ring (toroidal cap) as uTorus goes to 1. Heights count from the curved
+// ground, so a wide cap or haze layer bends with the Earth instead of standing off it as a flat plane.
 float shapeBall(vec3 p) {
-  vec3 q = vec3(p.xy, p.z - uBall.x) / vec3(uBall.y, uBall.y, uBall.z);
+  float z = p.z - groundZ(p.xy) - uBall.x;
+  vec3 q = vec3(p.xy, z) / vec3(uBall.y, uBall.y, uBall.z);
   float e = 1.0 - length(q);
   if (uTorus <= 0.0) return e;
   // Vortex roll: a tube of round cross-section in metres (not in the flattened q space), so the rolled-under rim
   // shows a rounded lobe from the side. Dome on top, hollow underneath (inflow of the afterwinds).
   float a = min(0.38 * uBall.y, 0.95 * uBall.z);
-  float t = 1.0 - length(vec2(length(p.xy) - (uBall.y - a), p.z - uBall.x)) / a;
+  float t = 1.0 - length(vec2(length(p.xy) - (uBall.y - a), z)) / a;
   float dome = mix(e - 0.85, e, smoothstep(-0.15, 0.35, q.z));
   return mix(e, max(t, dome), uTorus);
 }
@@ -981,10 +984,11 @@ float density(vec3 p, out float core) {
   float b = shapeBall(p);
   float s = shapeStem(p);
   if (b < -0.35 && s < -0.35) return 0.0;
-  vec3 q = vec3(p.xy / uBall.y, (p.z - uBall.x) / uBall.z);
+  vec3 q = vec3(p.xy / uBall.y, (p.z - groundZ(p.xy) - uBall.x) / uBall.z);
   float n = fbm(q * 0.55 + vec3(0.0, 0.0, -uPhase));
-  float db = smoothstep(0.0, 0.45, b + (n - 0.5) * 0.7);
-  float ds = smoothstep(0.0, 0.5, s + (n - 0.5) * 0.9);
+  // Noise lobes taper to zero inside the march boxes (ball 1.3 radii, stem 1.4), so no box face cuts them.
+  float db = smoothstep(0.0, 0.45, b + (n - 0.5) * 0.7) * smoothstep(-0.3, -0.1, b);
+  float ds = smoothstep(0.0, 0.5, s + (n - 0.5) * 0.9) * smoothstep(-0.4, -0.2, s);
   float sb = db * uBall.w;
   float sigma = sb + ds * uStem.z;
   // Only the fireball emits; the dust stem scatters. core carries both the depth and the ball share.
@@ -1033,8 +1037,8 @@ void march(vec3 ro, vec3 rd, float t0, float t1, inout vec3 col, inout float T) 
       #endif
       // Multiple scattering as octaves of weaker extinction, weight and anisotropy (Wrenninge et al. 2013).
       float lt = exp(-od) * ph0 + 0.5 * exp(-0.5 * od) * ph1 + 0.25 * exp(-0.25 * od) * ph2;
-      vec3 emit = mix(uHotEdge, uHotCore, core * core) * uHotness * step(1e-3, core);
-      vec3 scat = uAlbedo * (uSkyColor + uSunColor * lt) * (1.0 - 0.8 * uHotness);
+      vec3 emit = mix(uHotEdge, uHotCore, core * core) * (uHotness * uGlowScale) * step(1e-3, core);
+      vec3 scat = uAlbedo * (uSkyColor + uSunColor * lt) * (1.0 - 0.8 * uHotness * uGlowScale);
       col += T * a * (emit + scat);
       #endif
       T *= 1.0 - a;
@@ -1055,7 +1059,8 @@ void main() {
   if (rd.z < 0.0) tMax = min(tMax, (groundZ(uBoxHalf.xy) - ro.z) / rd.z);
   if (tMax <= tMin) discard;
   // The box holds both the ball and the stem; marching all of it undersamples a narrow stem (hatched bands).
-  vec2 ib = boxHit(ro, rd, vec3(0.0, 0.0, uBall.x), vec3(1.3 * uBall.yy, 1.3 * uBall.z));
+  float sag = groundZ(1.3 * uBall.yy);
+  vec2 ib = boxHit(ro, rd, vec3(0.0, 0.0, uBall.x + 0.5 * sag), vec3(1.3 * uBall.yy, 1.3 * uBall.z - 0.5 * sag));
   ib = vec2(max(ib.x, tMin), min(ib.y, tMax));
   vec2 is = vec2(1.0, 0.0);
   if (uStem.z > 0.0) {
@@ -1116,6 +1121,7 @@ export function volumeMaterial(shared: SharedUniforms, steps: number, lightSteps
       uHotCore: { value: new Vector3() },
       uHotEdge: { value: new Vector3() },
       uHotness: { value: 0 },
+      uGlowScale: { value: 1 },
       uAlbedo: { value: new Vector3(0.5, 0.5, 0.5) },
       uPhase: { value: 0 },
       uTorus: { value: 0 },

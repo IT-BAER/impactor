@@ -1,6 +1,6 @@
 import { Group } from 'three'
 import type { Frame, Part, PartEnv } from './part'
-import { FLAT_HAZE_LIMIT_M, plumeState, veilShare } from './schedule'
+import { FLAT_HAZE_LIMIT_M, plumeState, plumeVeilShare } from './schedule'
 import { VolumeObject } from './volume'
 
 /** Rock dust and soot of an impact plume: dark brown-grey. */
@@ -26,7 +26,7 @@ export function createPlume(env: PartEnv): Part | null {
       const st = plumeState(p, f.tS)
       if (p.ground) {
         // The curved veil on the globe takes the haze over before the flat frame breaks down.
-        const w = veilShare(st.radiusH)
+        const w = plumeVeilShare(p, st, f.tS)
         st.radiusH = Math.min(st.radiusH, 1.5 * FLAT_HAZE_LIMIT_M)
         st.sigma *= 1 - w
         st.stemSigma *= 1 - w

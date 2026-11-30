@@ -28,6 +28,10 @@ export const ABLATION_KG_PER_J = 1.4e-8
 export const DUST_EXTINCTION_M2_PER_KG = 600
 /** Initial trail radius as a fraction of the cylindrical blast radius sqrt(E'/p); about 2 km wide for Chelyabinsk. */
 export const VISUAL_TRAIL_WIDTH_FRAC = 0.12
+/** Steepest change of the dust-trail radius along the path (radius per metre); smooths steps in the entry profile. */
+export const VISUAL_TRAIL_TAPER = 0.25
+/** Atmospheric scale heights beyond the body that the entry glow can extend (visual estimate). */
+export const VISUAL_GLOW_SCALE_HEIGHTS = 3
 /** Air pressure scale height for the trail width. */
 const PRESSURE_SCALE_HEIGHT_M = 7400
 /** Plumes larger than the scale height blow out of the atmosphere and rise ballistically (Melosh 1989, ch. 9). */
@@ -245,16 +249,35 @@ export function headLuminance(s: EntrySample): number {
  * Radius of a disc at the head temperature that radiates the head's light, I = tau P / (4 pi) W/sr:
  * the flux at distance d is L pi r^2 / d^2 in globe units, so r = sqrt(k I / (pi L)).
  */
-export function headGlowRadiusM(s: EntrySample): number {
+export function headGlowUncappedRadiusM(s: EntrySample): number {
   const I = (LUMINOUS_EFFICIENCY * headPowerW(s)) / (4 * Math.PI)
   const L = headLuminance(s)
   return Math.max(0.5 * s.diameterM, L > 0 ? Math.sqrt((UNITS_PER_W_M2 * I) / (Math.PI * L)) : 0)
 }
 
-/** Initial radius of the dust trail: a fraction of the cylindrical blast radius sqrt(E'/p). */
+/**
+ * Drawn glow radius: the shock layer and vapour reach only a few scale heights beyond the body, since the air
+ * density falls e-fold per scale height. The flux the cap removes is restored by headGlowFluxFactor.
+ */
+export function headGlowRadiusM(s: EntrySample): number {
+  return Math.min(headGlowUncappedRadiusM(s), 0.5 * s.diameterM + VISUAL_GLOW_SCALE_HEIGHTS * ATMOSPHERE_SCALE_HEIGHT_M)
+}
+
+/** Brightness factor (uncapped / capped)^2 that keeps the emitted intensity of a capped glow; 1 when uncapped. */
+export function headGlowFluxFactor(s: EntrySample): number {
+  const r = headGlowRadiusM(s)
+  const ratio = r > 0 ? headGlowUncappedRadiusM(s) / r : 1
+  return ratio * ratio
+}
+
+/**
+ * Initial radius of the dust trail: a fraction of the cylindrical blast radius sqrt(E'/p), at most the body
+ * diameter or the glow ceiling (the blast radius diverges as p falls towards the top of the atmosphere).
+ */
 export function trailRadiusM(s: EntrySample): number {
   const p = 101_325 * Math.exp(-Math.max(0, s.altitudeM) / PRESSURE_SCALE_HEIGHT_M)
-  return Math.max(s.diameterM, VISUAL_TRAIL_WIDTH_FRAC * Math.sqrt(Math.max(0, s.energyLossJPerM) / p))
+  const blast = VISUAL_TRAIL_WIDTH_FRAC * Math.sqrt(Math.max(0, s.energyLossJPerM) / p)
+  return Math.max(s.diameterM, Math.min(blast, 0.5 * s.diameterM + VISUAL_GLOW_SCALE_HEIGHTS * ATMOSPHERE_SCALE_HEIGHT_M))
 }
 
 /** Optical depth across a dust trail of radius r from the ablated mass per metre of path. */
@@ -321,6 +344,8 @@ export interface PlumeParams {
   mushroom: boolean
   /** Blown out of the atmosphere: ballistic rise instead of a buoyant one. */
   ballistic: boolean
+  /** A rock-vapour layer spreads over the globe: it is the blown-out dome's own vapour (Citron and Stewart 2022). */
+  vaporLayer: boolean
   stem: boolean
   stabHeightM: number
   liftS: number
@@ -419,7 +444,7 @@ export function buildSchedule(result: ImpactResult, front: FrontFn): Schedule {
   const w0 = result.water
   const water = w0 && w0.depthM >= VISUAL_MIN_WATER_FRACTION * result.scenario.impactor.diameterM ? w0 : null
   const lastSample = profile[profile.length - 1]
-  const terminalScale = lastSample ? 3 * headGlowRadiusM(lastSample) : 10
+  const terminalScale = lastSample ? 3 * headGlowUncappedRadiusM(lastSample) : 10
   // A planet-scale body takes about L / v to bury itself (contact and compression, Melosh 1989, ch. 4); the
   // jetting region is about the size of the body.
   const planet = result.regime === 'planetScale'
@@ -463,7 +488,8 @@ export function buildSchedule(result: ImpactResult, front: FrontFn): Schedule {
       water: water !== null,
       mushroom,
       ballistic: blowout,
-      stem: ground || (mushroom && burstAltM < 1.5 * R),
+      vaporLayer: result.vapor != null,
+      stem: !blowout && (ground || (mushroom && burstAltM < 1.5 * R)),
       stabHeightM,
       liftS,
       riseS,
@@ -653,6 +679,13 @@ export function veilShare(radiusHM: number): number {
   return smooth(FLAT_HAZE_LIMIT_M, 1.5 * FLAT_HAZE_LIMIT_M, radiusHM)
 }
 
+/** Veil share of a plume's haze; a blown-out dome hands over only while its material falls back (apex to 2x apex time). */
+export function plumeVeilShare(p: PlumeParams, st: PlumeState, tS: number): number {
+  if (!p.ground) return 0
+  const w = veilShare(st.radiusH)
+  return p.ballistic && !p.vaporLayer ? w * smooth(p.stabS, p.stabS + p.riseS, tS) : w
+}
+
 export interface PlumeState {
   /** Ellipsoid cloud: centre height, horizontal and vertical radius, extinction per metre. */
   centerZ: number
@@ -666,6 +699,8 @@ export interface PlumeState {
   temperatureK: number
   /** 0..1 weight of thermal emission. */
   hotness: number
+  /** Surface brightness of the glow against a fireball of the cloud's own size: a larger dome spreads the same power. */
+  glowScale: number
   /** 0..1 blend of the cap from ellipsoid to vortex ring. */
   torus: number
 }
@@ -685,6 +720,7 @@ export function plumeState(p: PlumeParams, tS: number): PlumeState {
   const hotness = 1 - smooth(0.5 * p.tDurS, p.glowEndS, t)
   let tau = 8 - 3 * smooth(p.tDurS, p.glowEndS, t)
   const after = Math.max(0, t - p.stabS)
+  if (p.ballistic) return ballisticPlumeState(p, t, R * grow, tau, after, temperatureK, hotness)
   if (p.ground) {
     const radiusStab = radiusH
     radiusH += p.spreadMS * after
@@ -716,7 +752,48 @@ export function plumeState(p: PlumeParams, tS: number): PlumeState {
     stemSigma,
     temperatureK,
     hotness,
+    glowScale: 1,
     torus: (p.mushroom ? 0.9 : 0.5) * e,
+  }
+}
+
+/**
+ * Blown-out vapour plume (Melosh 1989, ch. 9): matter thrown from ground zero at speed v fills a sphere of radius v t
+ * whose centre falls at g t^2 / 2. Its part above ground, drawn as a ground-centred dome of the same top and base, rises
+ * to H = v^2 / 2g, falls back out to the range v^2 / g = 2H and leaves its fines as a spreading haze layer.
+ */
+function ballisticPlumeState(p: PlumeParams, t: number, r: number, tau0: number, after: number, temperatureK: number, hotness: number): PlumeState {
+  const H = p.stabHeightM - p.burstAltM
+  // riseS = sqrt(2H / g) is the time to the apex, v / g.
+  const v = G * p.riseS
+  const u = Math.max(0, t - p.liftS)
+  const s = v * u
+  const c = 0.5 * G * u * u
+  const uFar = Math.SQRT2 * p.riseS
+  const base = u <= uFar ? Math.sqrt(Math.max(0, s * s - c * c)) : 2 * H + p.spreadMS * (u - uFar)
+  const radiusH = r + base
+  const top = r + Math.max(0, s - c)
+  // Fallen-back fines settle in a layer no higher than buoyant clouds rise (visual estimate).
+  const layer = Math.min(2 * p.radiusM, BUOYANT_TOP_CAP_M) * (1 - 0.4 * smooth(0, p.fadeS, after))
+  const radiusV = u < p.riseS ? top : Math.max(layer, top)
+  let tau = tau0
+  if (after > 0) {
+    const radiusStab = r + Math.sqrt(3) * H
+    const dilution = (radiusStab / radiusH) * (radiusStab / radiusH)
+    tau *= Math.max(Math.min(1, dilution), 0.04) * Math.exp(-after / p.fadeS)
+  }
+  return {
+    centerZ: p.burstAltM,
+    radiusH,
+    radiusV,
+    sigma: tau / Math.max(1, radiusV),
+    stemRadius: 0,
+    stemTop: 0,
+    stemSigma: 0,
+    temperatureK,
+    hotness,
+    glowScale: Math.min(1, (r * r) / (radiusH * Math.max(radiusV, r))),
+    torus: 0,
   }
 }
 
@@ -740,6 +817,7 @@ export function steamState(w: WaterParams, tS: number): PlumeState {
     stemSigma: (2.5 * fade) / stemRadius,
     temperatureK: 300,
     hotness: 0,
+    glowScale: 1,
     torus: 0,
   }
 }

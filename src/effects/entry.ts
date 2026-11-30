@@ -7,6 +7,7 @@ import { mulberry32, seedFrom } from './rng'
 import {
   fireballTemperatureK,
   flashCurve,
+  headGlowFluxFactor,
   headGlowRadiusM,
   headTemperatureK,
   plumeState,
@@ -17,10 +18,11 @@ import {
   VISUAL_DUST_SPREAD_MS,
   VISUAL_DUST_TRAIL_TAU_S,
   VISUAL_ION_TAU_S,
+  VISUAL_TRAIL_TAPER,
   VISUAL_TRAIN_COOL_TAU_S,
 } from './schedule'
 import { capsuleFlux, chainHalfLength, EMISSIVE_TAIL, SpriteBatch } from './sprites'
-import { TrailNodes, TrailTube } from './trail'
+import { limitRadiusSlope, TrailNodes, TrailTube } from './trail'
 
 /** Sunlit meteoric smoke high on the path is pale grey; the energetic low part carries brown soot and dust. */
 const DUST_ALBEDO_HIGH = [0.5, 0.48, 0.45] as const
@@ -83,6 +85,7 @@ export function createEntry(env: PartEnv): Part {
     t: new Float64Array(nd),
     temp: new Float64Array(nd),
     glowR: new Float64Array(nd),
+    glowF: new Float64Array(nd),
     trailR: new Float64Array(nd),
     loss: new Float64Array(nd),
     mix: new Float64Array(nd),
@@ -101,10 +104,12 @@ export function createEntry(env: PartEnv): Part {
     node.t[i] = t
     node.temp[i] = headTemperatureK(smp.velocityMS)
     node.glowR[i] = headGlowRadiusM(smp)
+    node.glowF[i] = headGlowFluxFactor(smp)
     node.trailR[i] = Math.max(trailRadiusM(smp), node.glowR[i]!)
     node.loss[i] = smp.energyLossJPerM
     node.mix[i] = maxLoss > 0 ? Math.sqrt(Math.max(0, smp.energyLossJPerM) / maxLoss) : 0
   }
+  limitRadiusSlope(node.len, node.trailR, VISUAL_TRAIL_TAPER)
 
   // Basis across the path for the fragment swarm.
   let e1: [number, number, number] = [u[1], -u[0], 0]
@@ -131,6 +136,7 @@ export function createEntry(env: PartEnv): Part {
         path.point(path.lengthAtAltitude(smp.altitudeM), pt)
         blackbodyRadiance(headTemperatureK(smp.velocityMS), 1, col)
         const r = headGlowRadiusM(smp)
+        const flux = headGlowFluxFactor(smp)
         const w = DISC_TO_SPRITE * r
         if (active.fragments) {
           // After breakup the light comes from a swarm spread over the current (pancake) diameter.
@@ -153,17 +159,17 @@ export function createEntry(env: PartEnv): Part {
               col[0],
               col[1],
               col[2],
-              1 / (fr.size * fr.size * HEAD_STRETCH_FLUX),
+              flux / (fr.size * fr.size * HEAD_STRETCH_FLUX),
               0,
             )
           }
         } else {
           // Capsule from the shock front back along the wake, same total flux as the round head.
           const cw = HEAD_WAKE * w
-          glow.push(pt[0] + u[0] * cw, pt[1] + u[1] * cw, pt[2] + u[2] * cw, u[0] * (cw + w), u[1] * (cw + w), u[2] * (cw + w), w, col[0], col[1], col[2], 1 / HEAD_STRETCH_FLUX, 0)
+          glow.push(pt[0] + u[0] * cw, pt[1] + u[1] * cw, pt[2] + u[2] * cw, u[0] * (cw + w), u[1] * (cw + w), u[2] * (cw + w), w, col[0], col[1], col[2], flux / HEAD_STRETCH_FLUX, 0)
         }
         const wa = AUREOLE_SIZE * w
-        glow.push(pt[0], pt[1], pt[2], 0, 0, 0, wa, col[0], col[1], col[2], AUREOLE_FRACTION, 0)
+        glow.push(pt[0], pt[1], pt[2], 0, 0, 0, wa, col[0], col[1], col[2], AUREOLE_FRACTION * flux, 0)
       }
       if (active.ionTrail) {
         for (let i = 0; i < n; i++) {
@@ -176,7 +182,7 @@ export function createEntry(env: PartEnv): Part {
           // Capsules along the path at the gas radiance; the chain overlap keeps the column continuous.
           const w = DISC_TO_SPRITE * node.glowR[i]! * (1 + 0.6 * age)
           const hl = chainHalfLength(spacing, w, EMISSIVE_TAIL)
-          glow.push(node.x[i]!, node.y[i]!, node.z[i]!, u[0] * hl, u[1] * hl, u[2] * hl, w, col[0], col[1], col[2], 1, 0)
+          glow.push(node.x[i]!, node.y[i]!, node.z[i]!, u[0] * hl, u[1] * hl, u[2] * hl, w, col[0], col[1], col[2], node.glowF[i]!, 0)
         }
       }
       if (active.dustTrail) {
@@ -196,8 +202,13 @@ export function createEntry(env: PartEnv): Part {
         if (pl && t > 0 && ageEnd > 0) {
           const st = plumeState(pl, t)
           if (pl.ballistic) {
-            sweepH = st.radiusH
-            sweepV = st.radiusV
+            // Swept dust stays gone after the dome falls back: sweep with its largest extent so far (apex, far ring).
+            for (const ts of [t, pl.liftS + pl.riseS, pl.liftS + Math.SQRT2 * pl.riseS]) {
+              if (ts > t) continue
+              const e = ts === t ? st : plumeState(pl, ts)
+              sweepH = Math.max(sweepH, e.radiusH)
+              sweepV = Math.max(sweepV, e.radiusV)
+            }
             sweepZ = st.centerZ
           }
           const [wx, wy] = windAt(node.z[nd - 1]!)

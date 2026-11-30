@@ -51,6 +51,18 @@ export async function fetchBitmap(url: string, signal?: AbortSignal): Promise<Im
   return createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
 }
 
+/**
+ * Sentinel-2 tile, or null where EOX has none: past level 8 it serves a flat PNG over open ocean, brighter than the
+ * real ocean imagery of the levels above, so the caller crops an ancestor instead.
+ */
+export async function fetchEoxBitmap(url: string, signal?: AbortSignal): Promise<ImageBitmap | null> {
+  const res = await fetch(url, { signal, mode: 'cors', credentials: 'omit' })
+  if (!res.ok) throw new HttpError(url, res.status)
+  if (res.headers.get('content-type')?.startsWith('image/png')) return null
+  const blob = await res.blob()
+  return createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
+}
+
 export class HttpError extends Error {
   constructor(
     readonly url: string,

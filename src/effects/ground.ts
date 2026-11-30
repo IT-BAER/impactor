@@ -2,7 +2,7 @@
 // Powers, radii and volumes come from the ImpactResult; VISUAL_ constants cover what the physics core has no value for.
 import type { EntrySample, ImpactResult } from '../contracts'
 import { blackbodyLuminanceRel, blackbodyRadiance, blackbodyRgb, SUN_TEMPERATURE_K } from './blackbody'
-import { EARTH_RADIUS_M, flashCurve, G, headGlowRadiusM, headPowerW, headTemperatureK, LUMINOUS_EFFICIENCY, plumeState, sampleProfile, UNITS_PER_W_M2, veilShare, visualFireball, type Schedule } from './schedule'
+import { EARTH_RADIUS_M, flashCurve, G, headGlowUncappedRadiusM, headPowerW, headTemperatureK, LUMINOUS_EFFICIENCY, plumeState, plumeVeilShare, sampleProfile, UNITS_PER_W_M2, visualFireball, type Schedule } from './schedule'
 
 const STEFAN_BOLTZMANN = 5.670374e-8
 
@@ -126,7 +126,7 @@ export function groundModel(result: ImpactResult, schedule: Schedule): GroundMod
   if (last && (result.regime === 'airburst' || result.regime === 'burnup')) {
     // Kinetic energy left at the end point, radiated with the bolide luminous efficiency.
     const leftJ = 0.5 * result.massKg.value * last.velocityMS * last.velocityMS
-    burst = { jSr: (LUMINOUS_EFFICIENCY * leftJ) / (4 * Math.PI), temperatureK: headTemperatureK(last.velocityMS), radiusM: headGlowRadiusM(last) }
+    burst = { jSr: (LUMINOUS_EFFICIENCY * leftJ) / (4 * Math.PI), temperatureK: headTemperatureK(last.velocityMS), radiusM: headGlowUncappedRadiusM(last) }
   }
 
   let fire: GroundModel['fire'] = null
@@ -199,7 +199,7 @@ export function groundLight(g: GroundModel, tS: number, out: GroundLight): Groun
     out.x = pt[0]
     out.y = pt[1]
     out.z = pt[2]
-    out.radiusM = headGlowRadiusM(smp)
+    out.radiusM = headGlowUncappedRadiusM(smp)
     addLight(out.rgb, headTemperatureK(smp.velocityMS), (UNITS_PER_W_M2 * LUMINOUS_EFFICIENCY * headPowerW(smp)) / (4 * Math.PI))
     return out
   }
@@ -248,11 +248,11 @@ export function veilState(g: GroundModel, tS: number, out: VeilState): VeilState
   const p = g.schedule.plume
   if (!p || !p.ground || tS <= 0) return out
   const st = plumeState(p, tS)
-  const w = veilShare(st.radiusH)
+  const w = plumeVeilShare(p, st, tS)
   if (!(w > 0)) return out
   out.radiusM = st.radiusH
-  // Vertical path through the middle of the flat ball: twice its half height.
-  out.tau = 2 * st.sigma * st.radiusV * w
+  // Vertical path through the middle of the flat ball: twice its half height, once for a ground-centred dome.
+  out.tau = (p.ballistic ? 1 : 2) * st.sigma * st.radiusV * w
   // The veil's share of the fireball power, spread over its area into the upper half space: mean radiance M / pi.
   const fb = g.fireball
   if (fb) {

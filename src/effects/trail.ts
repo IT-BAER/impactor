@@ -63,6 +63,12 @@ export class TrailNodes {
   }
 }
 
+/** Lower Lipschitz envelope of node radii along the path (len = distance along the path): |dr/dlen| <= slope, no node grows. */
+export function limitRadiusSlope(len: ArrayLike<number>, r: Float64Array, slope: number): void {
+  for (let i = 1; i < r.length; i++) r[i] = Math.min(r[i]!, r[i - 1]! + slope * Math.abs(len[i]! - len[i - 1]!))
+  for (let i = r.length - 2; i >= 0; i--) r[i] = Math.min(r[i]!, r[i + 1]! + slope * Math.abs(len[i]! - len[i + 1]!))
+}
+
 /**
  * Tube segments between consecutive nodes. Each segment is clipped by the planes at its two joints (the
  * bisector of the neighbouring directions), so the slabs of neighbouring segments meet without gap or overlap.

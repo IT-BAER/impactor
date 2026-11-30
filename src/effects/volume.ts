@@ -2,7 +2,7 @@ import { BackSide, BoxGeometry, FrontSide, Mesh, type ShaderMaterial, type Vecto
 import { blackbodyRadiance } from './blackbody'
 import type { EffectBudget } from './budgets'
 import { depthTwin, FX_DEPTH_ORDER, type SharedUniforms, volumeMaterial } from './materials'
-import type { PlumeState } from './schedule'
+import { EARTH_RADIUS_M, type PlumeState } from './schedule'
 
 const rgb: [number, number, number] = [0, 0, 0]
 
@@ -31,7 +31,8 @@ export class VolumeObject {
     const hasStem = st.stemSigma > 0 && st.stemTop > 0
     const halfXY = Math.max(st.radiusH * 1.3, hasStem ? st.stemRadius * 1.4 : 0)
     const zTop = st.centerZ + st.radiusV * 1.3
-    const zBot = hasStem ? 0 : Math.max(0, st.centerZ - st.radiusV * 1.3)
+    // The ball follows the curved ground (materials.ts shapeBall), which falls halfXY^2 / R at the box corners.
+    const zBot = (hasStem ? 0 : Math.max(0, st.centerZ - st.radiusV * 1.3)) - (halfXY * halfXY) / EARTH_RADIUS_M
     const cz = 0.5 * (zTop + zBot)
     const hz = Math.max(1, 0.5 * (zTop - zBot))
     this.mesh.position.set(0, 0, cz)
@@ -46,6 +47,7 @@ export class VolumeObject {
     blackbodyRadiance(st.temperatureK * 0.8, 1, rgb)
     ;(u.uHotEdge!.value as Vector3).set(rgb[0], rgb[1], rgb[2])
     u.uHotness!.value = st.hotness
+    u.uGlowScale!.value = st.glowScale
     u.uTorus!.value = st.torus
     u.uPhase!.value = phase
     ;(u.uCamLocal!.value as Vector3).copy(camLocal)

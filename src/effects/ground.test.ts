@@ -3,7 +3,7 @@ import type { ImpactResult } from '../contracts'
 import { effectsFixtures, fixtureFrontRadiusM } from './fixtures'
 import { fireballPulse, fireState, groundLight, groundModel, meltState, vaporState, veilState, type FireState, type GroundLight, type MeltState, type VaporState, type VeilState } from './ground'
 import { blackbodyRadiance } from './blackbody'
-import { buildSchedule, EARTH_RADIUS_M, FLAT_HAZE_LIMIT_M, G, headPowerW, LUMINOUS_EFFICIENCY, plumeState, UNITS_PER_W_M2, veilShare } from './schedule'
+import { buildSchedule, EARTH_RADIUS_M, FLAT_HAZE_LIMIT_M, G, headPowerW, LUMINOUS_EFFICIENCY, plumeState, plumeVeilShare, UNITS_PER_W_M2, veilShare } from './schedule'
 
 function fixture(id: string): ImpactResult {
   const f = effectsFixtures().find((x) => x.id === id)
@@ -190,9 +190,9 @@ describe('dust veil', () => {
     let seen = false
     for (const t of [60, 300, 600, 1800, 3600, 7200, 21600]) {
       const st = plumeState(p, t)
-      const w = veilShare(st.radiusH)
+      const w = plumeVeilShare(p, st, t)
       const v = veilState(g, t, veil())
-      expect(v.tau).toBeCloseTo(2 * st.sigma * st.radiusV * w, 9)
+      expect(v.tau).toBeCloseTo((p.ballistic ? 1 : 2) * st.sigma * st.radiusV * w, 9)
       if (st.radiusH < FLAT_HAZE_LIMIT_M) expect(v.tau).toBe(0)
       else if (w > 0) {
         seen = true
@@ -210,6 +210,20 @@ describe('dust veil', () => {
     expect(lum(hot.radiance)).toBeGreaterThan(0)
     expect(lum(cold.radiance)).toBe(0)
     expect(cold.tau).toBeGreaterThan(0)
+  })
+})
+
+describe('veil of a blown-out plume', () => {
+  it('takes the dome over only as it falls back, with its ground-to-top column', () => {
+    const g = model(fixture('chicxulub10km'))
+    const p = g.schedule.plume!
+    expect(p.ballistic).toBe(true)
+    const rising = 0.9 * p.stabS
+    expect(veilShare(plumeState(p, rising).radiusH)).toBe(1)
+    expect(veilState(g, rising, veil()).tau).toBe(0)
+    const t = p.stabS + p.riseS
+    const st = plumeState(p, t)
+    expect(veilState(g, t, veil()).tau).toBeCloseTo(st.sigma * st.radiusV, 9)
   })
 })
 

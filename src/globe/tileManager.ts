@@ -27,6 +27,7 @@ import {
   EOX_MAX_LEVEL,
   eoxUrl,
   fetchBitmap,
+  fetchEoxBitmap,
   isAbort,
   MERCATOR_BAKE_MAX_Z,
   RequestQueue,
@@ -357,7 +358,7 @@ export class TileManager {
     const b = t.bounds
     const eoxP: Promise<ImageBitmap | null> =
       t.z <= EOX_MAX_LEVEL
-        ? fetchBitmap(eoxUrl(t.z, t.x, t.y), signal).catch((e: unknown) => {
+        ? fetchEoxBitmap(eoxUrl(t.z, t.x, t.y), signal).catch((e: unknown) => {
             if (isAbort(e)) throw e
             this.reportError(`imagery ${t.key}: ${(e as Error).message}`)
             return null
