@@ -22,10 +22,17 @@ export interface ImpactGlow {
   center: Vector3
   /** One point light: position (world), source radius, and irradiance times distance squared in linear RGB. */
   light: { position: Vector3; radiusM: number; intensity: [number, number, number] }
-  /** Ground fires on land between the two radii: flame strength and burned share 0..1, radiance of burning ground. */
-  fire: { innerRadiusM: number; radiusM: number; strength: number; charred: number; radiance: [number, number, number] }
+  /**
+   * Ground fires on land between the two radii: flame strength and burned share 0..1, radiance of burning ground,
+   * and the vertical optical depth of their smoke.
+   */
+  fire: { innerRadiusM: number; radiusM: number; strength: number; charred: number; radiance: [number, number, number]; smokeTau: number }
+  /** Dust veil on the curved Earth out to radiusM from ground zero (great circle): vertical optical depth, radiance while hot. */
+  veil: { radiusM: number; tau: number; radiance: [number, number, number] }
   /** Melt lake on the crater floor (radiusM 0 = none): emitted radiance of the crust plates and of the cracks. */
   melt: { radiusM: number; plate: [number, number, number]; crack: [number, number, number] }
+  /** Intact impactor as a sphere for its shadow: centre (world) and radius (0 = none). */
+  body: { position: Vector3; radiusM: number }
 }
 
 export interface GlobeApi {

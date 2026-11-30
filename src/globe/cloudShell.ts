@@ -2,7 +2,7 @@ import { Mesh, NormalBlending, ShaderMaterial, SphereGeometry, Uniform, type Cub
 import { CIRRUS_TAU_SCALE, CloudMapBaker, LOW_TAU_SCALE, needsRebake, sunDeclinationDeg } from './cloudBake'
 import { createDetailNoiseTexture, DETAIL_PERIOD } from './cloudDetail'
 import { WGS84_A, WGS84_B } from './ellipsoid'
-import { brunetonDefines, brunetonHeader, glowLightGlsl, resolveBruneton, type SharedTileUniforms } from './tileMaterial'
+import { bodyShadowGlsl, brunetonDefines, brunetonHeader, glowLightGlsl, resolveBruneton, veilGlsl, type SharedTileUniforms } from './tileMaterial'
 
 /** Height of the cloud shell above the ellipsoid. */
 export const CLOUD_SHELL_HEIGHT_M = 2500
@@ -29,6 +29,10 @@ uniform float uOpacity;
 uniform samplerCube uCloudMap;
 uniform highp sampler3D uDetail;
 ${glowLightGlsl}
+uniform vec3 uGlowPos;
+uniform vec4 uGlowFire;
+${veilGlsl}
+${bodyShadowGlsl}
 varying vec3 vWorld;
 
 float hgPhase(float cosTheta, float g) {
@@ -84,6 +88,17 @@ void main() {
   vec3 skyL;
   // Lit at the cloud top, with a wrapped normal so thick tops catch light past the terminator.
   vec3 sunL = GetSunAndSkyIrradiance(posKm + up * (topKm - 2.5), normalize(N + sunDirection * 0.15), sunDirection, skyL);
+  sunL *= bodySunShare(vWorld);
+  if (uGlowOn > 0.5 && uVeil.y + uVeil.z > 0.0) {
+    // The impact veil above the clouds takes the direct beam; what it scatters forward arrives as diffuse light.
+    float veilArcM = veilArc(up);
+    float vDirect;
+    vec3 vSunDiffuse;
+    vec3 vSky;
+    veilBelow(veilDust(veilArcM), veilSmoke(veilArcM), dot(up, sunDirection), vDirect, vSunDiffuse, vSky);
+    skyL = skyL * vSky + sunL * vSunDiffuse;
+    sunL *= vDirect;
+  }
   float tauS = tauL / sqrt(muV);
   float reflL = 0.15 * tauS / (2.0 + 0.15 * tauS);
   float alphaL = max(reflL, 1.0 - exp(-0.25 * tauL / muV));

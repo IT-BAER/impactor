@@ -2,7 +2,7 @@
 import type { CraterResult, EntryResult, ImpactResult, Scenario, TsunamiSource, WaterResult } from '../contracts'
 import { formationTime } from './crater'
 import { entryProfile } from './entry'
-import { globalEffects, planetScaleComparisons } from './global'
+import { energyComparisons, globalEffects, planetScaleComparisons } from './global'
 import { buildModel, energyMt, type Model } from './model'
 import { q, src } from './quantity'
 import { J_PER_MT } from './constants'
@@ -147,6 +147,7 @@ export function computeImpact(scenario: Scenario): ImpactResult {
     seismicMagnitude: m.magnitude === null ? null : q(m.magnitude, '', c05('(40)')),
     tsunami,
     global: globalEffects(m.energyJ),
+    comparisons: energyComparisons(m.energyJ),
     planetScale: planet ? planetScaleComparisons(m.energyJ) : null,
     validity: { inModelRange: !planet, warnings: warningsOf(m) },
   }

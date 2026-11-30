@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { ImpactResult } from '../contracts'
 import { effectsFixtures, fixtureFrontRadiusM } from './fixtures'
-import { fireballPulse, fireState, groundLight, groundModel, meltState, type FireState, type GroundLight, type MeltState } from './ground'
-import { buildSchedule, headPowerW, LUMINOUS_EFFICIENCY, UNITS_PER_W_M2 } from './schedule'
+import { fireballPulse, fireState, groundLight, groundModel, meltState, veilState, type FireState, type GroundLight, type MeltState, type VeilState } from './ground'
+import { buildSchedule, FLAT_HAZE_LIMIT_M, headPowerW, LUMINOUS_EFFICIENCY, plumeState, UNITS_PER_W_M2, veilShare } from './schedule'
 
 function fixture(id: string): ImpactResult {
   const f = effectsFixtures().find((x) => x.id === id)
@@ -15,7 +15,8 @@ function model(result: ImpactResult) {
 }
 
 const light = (): GroundLight => ({ x: 0, y: 0, z: 0, radiusM: 0, rgb: [0, 0, 0] })
-const fire = (): FireState => ({ innerRadiusM: 0, radiusM: 0, strength: 0, charred: 0 })
+const fire = (): FireState => ({ innerRadiusM: 0, radiusM: 0, strength: 0, charred: 0, smokeTau: 0 })
+const veil = (): VeilState => ({ radiusM: 0, tau: 0, radiance: [0, 0, 0] })
 const melt = (): MeltState => ({ radiusM: 0, plate: [0, 0, 0], crack: [0, 0, 0] })
 const lum = (c: readonly number[]) => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!
 
@@ -151,6 +152,63 @@ describe('ground fires', () => {
     const f = fireState(model(r), 600, fire())
     expect(f.strength).toBe(0)
     expect(f.radiusM).toBe(0)
+  })
+})
+
+describe('fire smoke', () => {
+  it('thickens with the flames, lingers over the burned ground and clears within days', () => {
+    const g = model(fixture('stony1kmLand'))
+    expect(fireState(g, 0, fire()).smokeTau).toBe(0)
+    const early = fireState(g, 1000, fire()).smokeTau
+    const peak = fireState(g, 2.5 * 3600, fire()).smokeTau
+    const out = fireState(g, 24 * 3600, fire()).smokeTau
+    const week = fireState(g, 7 * 86400, fire()).smokeTau
+    expect(early).toBeGreaterThan(0.5)
+    expect(peak).toBeGreaterThan(early)
+    expect(out).toBeLessThan(0.3 * peak)
+    expect(out).toBeGreaterThan(0)
+    expect(week).toBeLessThan(0.01)
+  })
+
+  it('none without fires', () => {
+    expect(fireState(model(fixture('airburst20m')), 3600, fire()).smokeTau).toBe(0)
+  })
+})
+
+describe('dust veil', () => {
+  it('none while the haze fits the flat frame', () => {
+    for (const id of ['iron50m', 'airburst20m']) {
+      const g = model(fixture(id))
+      for (const t of [10, 600, 7200]) expect(veilState(g, t, veil()).tau).toBe(0)
+    }
+  })
+
+  it('carries the optical depth the flat plume gives up once its haze outgrows the flat frame', () => {
+    const g = model(fixture('chicxulub10km'))
+    const p = g.schedule.plume!
+    let seen = false
+    for (const t of [60, 300, 600, 1800, 3600, 7200, 21600]) {
+      const st = plumeState(p, t)
+      const w = veilShare(st.radiusH)
+      const v = veilState(g, t, veil())
+      expect(v.tau).toBeCloseTo(2 * st.sigma * st.radiusV * w, 9)
+      if (st.radiusH < FLAT_HAZE_LIMIT_M) expect(v.tau).toBe(0)
+      else if (w > 0) {
+        seen = true
+        expect(v.radiusM).toBe(st.radiusH)
+      }
+    }
+    expect(seen).toBe(true)
+  })
+
+  it('glows while the plume is hot and is dark once it has cooled', () => {
+    const g = model(fixture('chicxulub10km'))
+    const p = g.schedule.plume!
+    const hot = veilState(g, 0.5 * p.glowEndS, veil())
+    const cold = veilState(g, 2 * p.glowEndS, veil())
+    expect(lum(hot.radiance)).toBeGreaterThan(0)
+    expect(lum(cold.radiance)).toBe(0)
+    expect(cold.tau).toBeGreaterThan(0)
   })
 })
 

@@ -62,6 +62,11 @@ export const fixtureResult: ImpactResult = {
     description: 'Damage to a region; no lasting global climate effect expected at this energy.',
     source: { id: 'toon1997', note: 'fixture' },
   },
+  comparisons: {
+    hiroshima: q(1400, '', { id: 'malik1985', note: 'fixture' }),
+    tsarBomba: q(0.42, '', { id: 'adamsky1994', note: 'fixture' }),
+    nearestEvent: { name: 'Tunguska', when: '1908', energyJ: q(1.67e16, 'J', { id: 'boslough2008' }), ratio: q(5.2, '', { id: 'boslough2008' }) },
+  },
   planetScale: null,
   validity: { inModelRange: true, warnings: ['Fixture data: values are illustrative only.'] },
 }

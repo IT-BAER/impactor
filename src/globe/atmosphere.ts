@@ -51,7 +51,7 @@ import {
 import { DataTextureLoader, parseUint8Array, STBN_TEXTURE_DEPTH, STBN_TEXTURE_HEIGHT, STBN_TEXTURE_WIDTH } from '@takram/three-geospatial'
 import { AutoExposurePass, ExposureEffect, type ExposureReadout } from './exposure'
 import type { ExposureParams } from './exposureMath'
-import type { SharedTileUniforms } from './tileMaterial'
+import { veilGlsl, type SharedTileUniforms } from './tileMaterial'
 
 const ASSETS = `${import.meta.env.BASE_URL}globe/`
 
@@ -101,6 +101,42 @@ function patchLogDepthViewZ(effect: Effect, onError: (message: string) => void):
     )
     .replace(b, 'logViewZ,')
   ;(effect as unknown as { setFragmentShader(s: string): void }).setFragmentShader(patched)
+}
+
+/** Dust and smoke of the impact veil shade the air under it: the inscatter up to a surface drops like the sunlight. */
+function patchVeilInscatter(effect: Effect, shared: SharedTileUniforms, onError: (message: string) => void): void {
+  const src = effect.getFragmentShader()
+  const a = 'uniform sampler2D normalBuffer;'
+  const b = `  #ifdef INSCATTER
+  radiance = radiance + inscatter;`
+  if (!src.includes(a) || !src.includes(b)) {
+    onError('aerial perspective: veil patch did not apply (shader changed)')
+    return
+  }
+  const patched = src
+    .replace(
+      a,
+      `${a}
+uniform float uGlowOn;
+uniform vec3 uGlowPos;
+uniform vec4 uGlowFire;
+${veilGlsl}`,
+    )
+    .replace(
+      b,
+      `  if (uGlowOn > 0.5 && uVeil.y + uVeil.z > 0.0) {
+    vec3 veilUp = normalize(positionECEF);
+    float veilArcM = veilArc(veilUp);
+    float vDirect;
+    vec3 vSunDiffuse;
+    vec3 vSky;
+    veilBelow(veilDust(veilArcM), veilSmoke(veilArcM), dot(veilUp, sunDirection), vDirect, vSunDiffuse, vSky);
+    inscatter *= vDirect + vSunDiffuse;
+  }
+${b}`,
+    )
+  ;(effect as unknown as { setFragmentShader(s: string): void }).setFragmentShader(patched)
+  for (const k of ['uGlowOn', 'uGlowPos', 'uGlowFire', 'uVeil', 'uVeilGlow'] as const) effect.uniforms.set(k, shared[k])
 }
 
 export interface AtmosphereQuality {
@@ -166,6 +202,7 @@ export class AtmosphereRig {
       correctGeometricError: false,
     })
     patchLogDepthViewZ(this.aerial, onError)
+    patchVeilInscatter(this.aerial, shared, onError)
 
     this.composer = new EffectComposer(renderer, { frameBufferType: HalfFloatType, multisampling: 0 })
     this.composer.addPass(new RenderPass(scene, camera))

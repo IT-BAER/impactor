@@ -65,6 +65,11 @@ export function createSharedTileUniforms(atmosphere = AtmosphereParameters.DEFAU
     uGlowCrack: new Uniform(new Vector3()),
     // Wall-clock seconds for the flicker of flames and melt.
     uGlowTime: new Uniform(0),
+    // Curved veil: dust radius (m, great circle), dust and smoke vertical optical depth; radiance of hot dust.
+    uVeil: new Uniform(new Vector3()),
+    uVeilGlow: new Uniform(new Vector3()),
+    // Intact impactor for its shadow: centre (world, m) and radius (m; 0 = none).
+    uBody: new Uniform(new Vector4()),
   }
 }
 
@@ -105,6 +110,77 @@ export function brunetonDefines(): Record<string, string> {
   }
 }
 export type SharedTileUniforms = ReturnType<typeof createSharedTileUniforms>
+
+/** Optical depth of the impact veil (dust and fire smoke) over a point; needs uGlowOn, uGlowPos and uGlowFire. */
+export const veilGlsl = /* glsl */ `
+uniform vec3 uVeil;
+uniform vec3 uVeilGlow;
+
+// Great-circle distance (m) of the radial direction up from ground zero.
+float veilArc(vec3 up) {
+  // Chord form: acos of a dot product cannot resolve the first kilometres in float32.
+  return 6371000.0 * 2.0 * asin(clamp(0.5 * length(up - normalize(uGlowPos)), 0.0, 1.0));
+}
+// Column of a flat ellipsoid: uVeil.y at ground zero, thinning to the edge.
+float veilDust(float arc) {
+  float x = arc / max(uVeil.x, 1.0);
+  return uVeil.y * sqrt(max(1.0 - x * x, 0.0));
+}
+// Smoke rises over the burning ring, between the ejecta blanket and the ignition radius.
+float veilSmoke(float arc) {
+  return uVeil.z * smoothstep(0.8 * uGlowFire.x, 1.2 * uGlowFire.x + 1.0, arc) * (1.0 - smoothstep(0.75 * uGlowFire.y, 1.1 * uGlowFire.y, arc));
+}
+
+// Single-scattering albedo (RGB) and asymmetry of the mix. Desert dust: 0.944 and g 0.75 at 550 nm (AERONET,
+// Lee et al. 2012), lower in the blue; mass-fire soot: 0.31 in the visible (Robock et al. 2007), g 0.6.
+vec3 veilAlbedo(float tD, float tS) {
+  return (tD * vec3(0.97, 0.944, 0.87) + tS * vec3(0.33, 0.31, 0.29)) / max(tD + tS, 1e-6);
+}
+float veilAsym(float tD, float tS) {
+  return (tD * 0.75 + tS * 0.6) / max(tD + tS, 1e-6);
+}
+// Two-stream diffuse reflectance R and total transmittance T of a layer (all scattering orders, no ground).
+void veilTwoStream(float tau, vec3 w, float g, out vec3 R, out vec3 T) {
+  vec3 a = max(1.0 - w, 1e-4);
+  vec3 b = 1.0 - w * g;
+  vec3 s = sqrt(a / b);
+  vec3 rInf = (1.0 - s) / (1.0 + s);
+  vec3 e = exp(-sqrt(3.0 * a * b) * tau);
+  vec3 d = 1.0 - rInf * rInf * e * e;
+  R = rInf * (1.0 - e * e) / d;
+  T = (1.0 - rInf * rInf) * e / d;
+}
+// Sunlight under the veil as shares of the light above it: direct beam, sunlight scattered down, skylight.
+void veilBelow(float tD, float tS, float mu0, out float direct, out vec3 sunDiffuse, out vec3 sky) {
+  float tau = tD + tS;
+  vec3 w = veilAlbedo(tD, tS);
+  float g = veilAsym(tD, tS);
+  vec3 R;
+  vec3 Tsun;
+  float m = max(mu0, 0.05);
+  direct = exp(-tau / m);
+  veilTwoStream(tau / (1.732 * m), w, g, R, Tsun);
+  sunDiffuse = max(Tsun - direct, 0.0);
+  veilTwoStream(tau, w, g, R, sky);
+}
+`
+
+/** Shadow of the intact impactor on the sunlight; needs sunDirection. */
+export const bodyShadowGlsl = /* glsl */ `
+uniform vec4 uBody;
+// Share of the sun disc (angular radius 4.65 mrad) left visible past a sphere: umbra, penumbra and antumbra.
+float bodySunShare(vec3 p) {
+  if (uBody.w <= 0.0) return 1.0;
+  vec3 d = uBody.xyz - p;
+  float along = dot(d, sunDirection);
+  if (along <= 0.0) return 1.0;
+  float gap = atan(length(d - along * sunDirection), along);
+  float body = asin(min(uBody.w / length(d), 1.0));
+  const float SUN = 0.00465;
+  float full = min(body * body / (SUN * SUN), 1.0);
+  return 1.0 - full * (1.0 - smoothstep(abs(SUN - body), SUN + body, gap));
+}
+`
 
 /** Impact light for fragment shaders that use the shared uniforms; needs brunetonHeader and altitudeCorrection. */
 export const glowLightGlsl = /* glsl */ `
@@ -300,6 +376,8 @@ uniform float uGlowMeltRadius;
 uniform vec3 uGlowPlate;
 uniform vec3 uGlowCrack;
 uniform float uGlowTime;
+${veilGlsl}
+${bodyShadowGlsl}
 ${scarGlsl}
 
 varying vec2 vUv;
@@ -561,6 +639,19 @@ void main() {
   vec3 posKm = posW * METER_TO_LENGTH_UNIT + altitudeCorrection * METER_TO_LENGTH_UNIT;
   vec3 skyIrradiance;
   vec3 sunIrradiance = GetSunAndSkyIrradiance(posKm, N, sunDirection, skyIrradiance);
+  sunIrradiance *= bodySunShare(posW);
+  if (uGlowOn > 0.5 && uVeil.y + uVeil.z > 0.0) {
+    // Dust and smoke overhead take the direct beam; what they scatter forward arrives as diffuse light.
+    float arc = veilArc(up);
+    float vDirect;
+    vec3 vSunDiffuse;
+    vec3 vSky;
+    veilBelow(veilDust(arc), veilSmoke(arc), dot(up, sunDirection), vDirect, vSunDiffuse, vSky);
+    vec3 skyFlat;
+    vec3 sunFlat = GetSunAndSkyIrradiance(posKm, up, sunDirection, skyFlat);
+    sunIrradiance *= vDirect;
+    skyIrradiance = skyIrradiance * vSky + sunFlat * vSunDiffuse;
+  }
 
   float NoV = max(dot(N, V), 1e-3);
   float fresnelV = 0.02 + 0.98 * pow(1.0 - NoV, 5.0);

@@ -1,6 +1,6 @@
 // Global effects by energy class and planet-scale comparisons (docs/science/global-effects.md §1.4, §2).
-import type { GlobalEffects, Quantity } from '../contracts'
-import { J_PER_MT } from './constants'
+import type { EnergyComparisons, GlobalEffects, Quantity } from '../contracts'
+import { J_PER_KT, J_PER_MT } from './constants'
 import { q, src } from './quantity'
 
 interface Band {
@@ -41,4 +41,39 @@ const COMPARISONS: readonly { label: string; energyJ: number; sourceId: string; 
 
 export function planetScaleComparisons(energyJ: number): { label: string; ratio: Quantity }[] {
   return COMPARISONS.map((c) => ({ label: c.label, ratio: q(energyJ / c.energyJ, '', src(c.sourceId, c.eq, c.note)) }))
+}
+
+/** Yield of the Hiroshima bomb, 15 kt (+-20 %). */
+const HIROSHIMA_J = 15 * J_PER_KT
+/** Yield of the Tsar Bomba test of 30 October 1961, 50 Mt. */
+const TSAR_BOMBA_J = 50 * J_PER_MT
+
+export interface HistoricalImpact {
+  name: string
+  when: string
+  energyJ: number
+  sourceId: string
+  eq?: string
+  note?: string
+}
+
+/** Recorded impacts with published energy estimates, smallest first. */
+export const HISTORICAL_IMPACTS: readonly HistoricalImpact[] = [
+  { name: 'Chelyabinsk', when: '2013', energyJ: 0.5 * J_PER_MT, sourceId: 'brown2013', note: '500 +- 100 kt airburst' },
+  { name: 'Tunguska', when: '1908', energyJ: 4 * J_PER_MT, sourceId: 'boslough2008', note: '3-5 Mt airburst; older estimates 10-15 Mt' },
+  { name: 'Meteor Crater', when: 'about 50,000 years ago', energyJ: 9 * J_PER_MT, sourceId: 'melosh2005', note: 'about 6.5 Mt released in the air plus at least 2.5 Mt at the surface' },
+  { name: 'Chicxulub', when: '66 million years ago', energyJ: 1e23, sourceId: 'morgan2022', note: 'order of magnitude; published estimates span 1e23 to 1e24 J' },
+]
+
+/** Impact energy in bomb yields and against the recorded impact nearest in log energy. */
+export function energyComparisons(energyJ: number): EnergyComparisons {
+  let best = HISTORICAL_IMPACTS[0] as HistoricalImpact
+  const logE = Math.log10(Math.max(energyJ, 1))
+  for (const e of HISTORICAL_IMPACTS) if (Math.abs(Math.log10(e.energyJ) - logE) < Math.abs(Math.log10(best.energyJ) - logE)) best = e
+  const evSrc = src(best.sourceId, best.eq, best.note)
+  return {
+    hiroshima: q(energyJ / HIROSHIMA_J, '', src('malik1985', undefined, '15 kt, uncertain by 20 %')),
+    tsarBomba: q(energyJ / TSAR_BOMBA_J, '', src('adamsky1994', undefined, '50 Mt')),
+    nearestEvent: { name: best.name, when: best.when, energyJ: q(best.energyJ, 'J', evSrc), ratio: q(energyJ / best.energyJ, '', evSrc) },
+  }
 }

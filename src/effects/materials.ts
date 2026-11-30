@@ -39,6 +39,9 @@ export interface SharedUniforms {
   uSmokeAtlasOn: { value: number }
   uStreakTex: { value: Texture | null }
   uStreakTexOn: { value: number }
+  /** Impact light (entry head or fireball) in the ENU frame: position, and rgb = irradiance x m^2, w = radius^2. */
+  uImpactLightPos: { value: Vector3 }
+  uImpactLight: { value: Vector4 }
 }
 
 export function createSharedUniforms(noise: Data3DTexture): SharedUniforms {
@@ -54,6 +57,8 @@ export function createSharedUniforms(noise: Data3DTexture): SharedUniforms {
     uSmokeAtlasOn: smoke.on,
     uStreakTex: streak.tex,
     uStreakTexOn: streak.on,
+    uImpactLightPos: { value: new Vector3() },
+    uImpactLight: { value: new Vector4() },
   }
 }
 
@@ -439,6 +444,8 @@ uniform vec3 uCamLocal;
 uniform vec3 uAlbedoHigh;
 uniform vec3 uAlbedoLow;
 uniform float uTime;
+uniform vec3 uImpactLightPos;
+uniform vec4 uImpactLight;
 ${TRAIL_VARYINGS}
 const mat3 NOISE_ROT = mat3(0.4926, 0.7926, -0.3593, -0.6365, 0.6097, 0.4724, 0.5935, -0.0040, 0.8049);
 // Material metres across the tube per tube radius.
@@ -556,6 +563,13 @@ void main() {
   // without it the shadow side is lit by the sky alone and reads as a dark blue band.
   float bounce = 0.3 * max(uSunLocal.z, 0.0) * max(-nrm.z, 0.0);
   vec3 c = alb * (uSkyColor * (0.7 + 0.3 * nrm.z) + uSunColor * (lam + fwd + bounce));
+  // The entry head or the fireball lights the dust near it, many times brighter than the sun close by.
+  vec3 toL = uImpactLightPos - pm;
+  vec3 dirL = normalize(toL);
+  vec3 eL = uImpactLight.rgb / (dot(toL, toL) + uImpactLight.w);
+  float lamL = clamp(dot(nrm, dirL) * 0.8 + 0.2, 0.0, 1.0);
+  float fwdL = pow(max(0.0, dot(rd, dirL)), 8.0) * 0.6 * (1.0 - alpha);
+  c += alb * eL * RECIPROCAL_PI * (lamL + fwdL);
   gl_FragColor = vec4(c * alpha, alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -597,6 +611,8 @@ export function trailMaterial(shared: SharedUniforms, albedoHigh: readonly numbe
       uSkyColor: shared.uSkyColor,
       uPxAngle: shared.uPxAngle,
       uNoise: shared.uNoise,
+      uImpactLightPos: shared.uImpactLightPos,
+      uImpactLight: shared.uImpactLight,
       uMinPx: { value: 1 },
       uCamLocal: { value: new Vector3() },
       uTime: { value: 0 },

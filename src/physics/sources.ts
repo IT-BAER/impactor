@@ -70,6 +70,28 @@ export const sources: Record<string, SourceEntry> = {
   mcs1994: {
     citation: 'Morrison D., Chapman C. R., Slovic P. (1994) The impact hazard. In: Gehrels T. (ed.) Hazards Due to Comets and Asteroids, University of Arizona Press (Table 2).',
   },
+  malik1985: {
+    citation: 'Malik J. (1985) The Yields of the Hiroshima and Nagasaki Nuclear Explosions. Los Alamos National Laboratory report LA-8819 (Hiroshima 15 kt, +-20 %).',
+  },
+  adamsky1994: {
+    citation: "Adamsky V., Smirnov Yu. (1994) Moscow's Biggest Bomb: the 50-Megaton Test of October 1961. Cold War International History Project Bulletin 4:3, 19-21.",
+  },
+  brown2013: {
+    citation: 'Brown P. G. et al. (2013) A 500-kiloton airburst over Chelyabinsk and an enhanced hazard from small impactors. Nature 503:238-241.',
+    doi: '10.1038/nature12741',
+  },
+  boslough2008: {
+    citation: 'Boslough M. B. E., Crawford D. A. (2008) Low-altitude airbursts and the impact threat. International Journal of Impact Engineering 35(12):1441-1448 (Tunguska 3-5 Mt).',
+    doi: '10.1016/j.ijimpeng.2008.07.053',
+  },
+  melosh2005: {
+    citation: 'Melosh H. J., Collins G. S. (2005) Meteor Crater formed by low-velocity impact. Nature 434:157.',
+    doi: '10.1038/434157a',
+  },
+  morgan2022: {
+    citation: 'Morgan J. V., Bralower T. J., Brugger J., Wuennemann K. (2022) The Chicxulub impact and its environmental consequences. Nature Reviews Earth & Environment 3:338-354 (impact energy about 1e23 J).',
+    doi: '10.1038/s43017-022-00283-y',
+  },
   citron2022: {
     citation: 'Citron R. I., Stewart S. T. (2022) Large Impacts onto the Early Earth: Planetary Sterilization and Iron Delivery. Planetary Science Journal (arXiv:2201.09349).',
     url: 'https://arxiv.org/abs/2201.09349',

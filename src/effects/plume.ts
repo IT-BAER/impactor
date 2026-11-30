@@ -1,6 +1,6 @@
 import { Group } from 'three'
 import type { Frame, Part, PartEnv } from './part'
-import { plumeState } from './schedule'
+import { FLAT_HAZE_LIMIT_M, plumeState, veilShare } from './schedule'
 import { VolumeObject } from './volume'
 
 /** Rock dust and soot of an impact plume: dark brown-grey. */
@@ -24,6 +24,13 @@ export function createPlume(env: PartEnv): Part | null {
       const a = f.active
       group.visible = a.fireball || a.plume || a.haze
       const st = plumeState(p, f.tS)
+      if (p.ground) {
+        // The curved veil on the globe takes the haze over before the flat frame breaks down.
+        const w = veilShare(st.radiusH)
+        st.radiusH = Math.min(st.radiusH, 1.5 * FLAT_HAZE_LIMIT_M)
+        st.sigma *= 1 - w
+        st.stemSigma *= 1 - w
+      }
       // Noise drift scaled to the cloud's own rise time so small and large clouds roll alike.
       const phase = (0.6 * Math.max(0, f.tS)) / (p.riseS + p.tDurS)
       vol.set(st, phase, f.camLocal)

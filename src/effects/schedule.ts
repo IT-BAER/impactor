@@ -602,6 +602,14 @@ function smooth(a: number, b: number, x: number): number {
   return t * t * (3 - 2 * t)
 }
 
+/** Largest plume haze radius drawn in the flat ENU frame (the ground falls 28 km below it there). */
+export const FLAT_HAZE_LIMIT_M = 600_000
+
+/** Share of a ground plume's haze carried by the curved veil on the globe: 0 in the flat frame, 1 from 1.5 limits. */
+export function veilShare(radiusHM: number): number {
+  return smooth(FLAT_HAZE_LIMIT_M, 1.5 * FLAT_HAZE_LIMIT_M, radiusHM)
+}
+
 export interface PlumeState {
   /** Ellipsoid cloud: centre height, horizontal and vertical radius, extinction per metre. */
   centerZ: number

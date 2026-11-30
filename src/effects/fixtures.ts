@@ -95,7 +95,7 @@ function base(
   sc: Scenario,
   regime: ImpactResult['regime'],
   energyClass: string,
-): Pick<ImpactResult, 'scenario' | 'regime' | 'massKg' | 'energyJ' | 'energyMt' | 'recurrenceYears' | 'global' | 'planetScale' | 'validity'> {
+): Pick<ImpactResult, 'scenario' | 'regime' | 'massKg' | 'energyJ' | 'energyMt' | 'recurrenceYears' | 'global' | 'comparisons' | 'planetScale' | 'validity'> {
   const m = sphereMass(sc.impactor.diameterM, sc.impactor.densityKgM3)
   const e = 0.5 * m * sc.entry.velocityMS * sc.entry.velocityMS
   return {
@@ -106,6 +106,11 @@ function base(
     energyMt: q(e / MT_J, 'Mt'),
     recurrenceYears: q(Math.max(1, 20 * Math.pow(e / MT_J, 0.8)), 'yr'),
     global: { energyClass, description: 'Fixture event.', source: FIXTURE_SOURCE },
+    comparisons: {
+      hiroshima: q(e / (0.015 * MT_J), ''),
+      tsarBomba: q(e / (50 * MT_J), ''),
+      nearestEvent: { name: 'Tunguska', when: '1908', energyJ: q(4 * MT_J, 'J'), ratio: q(e / (4 * MT_J), '') },
+    },
     planetScale: null,
     validity: { inModelRange: true, warnings: [] },
   }

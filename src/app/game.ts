@@ -29,6 +29,7 @@ import { createPathLine } from './pathLine'
 import { createThrowPanel, type ThrowValues } from './throwPanel'
 import { throwInput } from './throwSetup'
 import { createObjectCard, libraryObjects, libraryPresets, matchesObject } from './library'
+import { loadObjectModel, proceduralObjectModel } from './objectModel'
 import { createZoneRings } from './zoneRings'
 import { coastalProbes, coastRows, type CoastProbe } from './coasts'
 import { startFlood, type FloodRun } from './flood'
@@ -355,8 +356,8 @@ export async function startGame(app: HTMLElement): Promise<void> {
     flashEl.style.opacity = '0'
   }
 
-  const makeVisual = (result: ImpactResult, point: GeoPoint): ImpactVisual =>
-    createImpactVisual(
+  const makeVisual = (result: ImpactResult, point: GeoPoint): ImpactVisual => {
+    const v = createImpactVisual(
       {
         root: globe.effectsRoot,
         camera: globe.camera,
@@ -367,6 +368,16 @@ export async function startGame(app: HTMLElement): Promise<void> {
       },
       result,
     )
+    // A library object flies in as itself, at its real size (half the diagonal of its bounding box).
+    const obj = libraryObjects.find((o) => o.id === result.scenario.impactor.objectId)
+    if (obj) {
+      const radiusM = 0.5 * Math.hypot(...obj.dimensionsM)
+      void loadObjectModel(obj.id).then((m) => {
+        if (visual === v) v.setBodyShape(m ?? proceduralObjectModel(obj), radiusM)
+      })
+    }
+    return v
+  }
 
   // The canvas part free of UI, from the live layout: the panels sit in a CSS grid and fade out in Cinematic mode.
   // Margins scale the measured shares to the 0.45 and 0.75 the director's defaults use at 1568 x 737 (H_MARGIN, V_MARGIN).

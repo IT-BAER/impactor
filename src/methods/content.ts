@@ -35,6 +35,10 @@ computes, the equations behind each number, how it was checked, where it stops b
   shows only energy comparisons (oceans vaporised, crust melted, Moon-forming impact, gravitational binding energy) and no crater or
   regional effects.</li>
   <li><strong>Recurrence</strong>: how often an impact of this energy happens somewhere on Earth.</li>
+  <li><strong>Energy comparisons</strong>: the impact energy in Hiroshima bombs (15 kt) ${src('malik1985')} and Tsar Bombas (50 Mt)
+  ${src('adamsky1994')}, and the recorded impact nearest in energy on a logarithmic scale: Chelyabinsk 2013, about 0.5 Mt
+  ${src('brown2013')}; Tunguska 1908, 3-5 Mt ${src('boslough2008')}; Meteor Crater, about 9 Mt ${src('melosh2005')}; Chicxulub,
+  about 10<sup>23</sup> J ${src('morgan2022')}. These energies are uncertain by tens of percent (Chicxulub by an order of magnitude).</li>
 </ul>
 
 <h3>What it does not compute</h3>

@@ -12,6 +12,7 @@ import { AtmosphereRig, type AtmosphereQuality } from './atmosphere'
 import { cloudFades } from './cloudFade'
 import type { ExposureReadout } from './exposure'
 import { createCloudShell } from './cloudShell'
+import { createVeilShell } from './veilShell'
 import { GlobeControls, setLookAt } from './controls'
 import { DEG, ecefToGeodetic, enuBasis, geodeticToEcef } from './ellipsoid'
 import { pickSurface, screenRay } from './picking'
@@ -110,6 +111,8 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
 
   const cloudShell = createCloudShell(shared)
   scene.add(cloudShell)
+  const veilShell = createVeilShell(shared, cloudShell.material.uniforms.uDetail!.value)
+  scene.add(veilShell)
 
   const atmosphere = new AtmosphereRig(renderer, scene, camera, shared, reportError)
   const heightAt = (lat: number, lon: number) => tiles.heightAt(lat, lon)
@@ -257,7 +260,11 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
     },
     setImpactGlow(glow) {
       shared.uGlowOn.value = glow ? 1 : 0
-      if (!glow) return
+      veilShell.visible = glow !== null && glow.veil.tau + glow.fire.smokeTau > 0.003
+      if (!glow) {
+        shared.uBody.value.w = 0
+        return
+      }
       shared.uGlowPos.value.copy(glow.center)
       shared.uGlowLightPos.value.copy(glow.light.position)
       shared.uGlowLight.value.set(...glow.light.intensity, glow.light.radiusM * glow.light.radiusM)
@@ -266,6 +273,9 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
       shared.uGlowMeltRadius.value = glow.melt.radiusM
       shared.uGlowPlate.value.set(...glow.melt.plate)
       shared.uGlowCrack.value.set(...glow.melt.crack)
+      shared.uVeil.value.set(glow.veil.radiusM, glow.veil.tau, glow.fire.smokeTau)
+      shared.uBody.value.set(glow.body.position.x, glow.body.position.y, glow.body.position.z, glow.body.radiusM)
+      shared.uVeilGlow.value.set(...glow.veil.radiance)
     },
     captureFrame() {
       // Without preserveDrawingBuffer the canvas is only readable in the task that rendered it.
@@ -317,6 +327,8 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
       controls.dispose()
       tiles.dispose()
       atmosphere.dispose()
+      veilShell.geometry.dispose()
+      veilShell.material.dispose()
       cloudShell.geometry.dispose()
       cloudShell.material.dispose()
       renderer.dispose()

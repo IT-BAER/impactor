@@ -93,6 +93,15 @@ export interface GlobalEffects {
   source: Source
 }
 
+export interface EnergyComparisons {
+  /** Impact energy in Hiroshima bombs (15 kt). */
+  hiroshima: Quantity
+  /** Impact energy in Tsar Bombas (50 Mt), the largest nuclear test. */
+  tsarBomba: Quantity
+  /** Recorded impact nearest in log energy, and the impact energy over its energy. */
+  nearestEvent: { name: string; when: string; energyJ: Quantity; ratio: Quantity }
+}
+
 export interface ImpactResult {
   scenario: Scenario
   regime: Regime
@@ -109,6 +118,7 @@ export interface ImpactResult {
   seismicMagnitude: Quantity | null
   tsunami: TsunamiSource | null
   global: GlobalEffects
+  comparisons: EnergyComparisons
   /** Planet-scale only: comparisons such as "x times the energy to melt the crust". */
   planetScale: { label: string; ratio: Quantity }[] | null
   validity: { inModelRange: boolean; warnings: string[] }

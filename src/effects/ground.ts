@@ -2,7 +2,7 @@
 // Powers, radii and volumes come from the ImpactResult; VISUAL_ constants cover what the physics core has no value for.
 import type { EntrySample, ImpactResult } from '../contracts'
 import { blackbodyLuminanceRel, blackbodyRadiance, blackbodyRgb, SUN_TEMPERATURE_K } from './blackbody'
-import { flashCurve, headGlowRadiusM, headPowerW, headTemperatureK, LUMINOUS_EFFICIENCY, plumeState, sampleProfile, UNITS_PER_W_M2, type Schedule } from './schedule'
+import { flashCurve, headGlowRadiusM, headPowerW, headTemperatureK, LUMINOUS_EFFICIENCY, plumeState, sampleProfile, UNITS_PER_W_M2, veilShare, type Schedule } from './schedule'
 
 const STEFAN_BOLTZMANN = 5.670374e-8
 
@@ -11,6 +11,11 @@ export const VISUAL_FIRE_PEAK_S = 2.5 * 3600
 export const VISUAL_FIRE_BURN_S = 3 * 3600
 /** Sooty wood flames radiate like a blackbody near 1500 K once they are metres thick. */
 const VISUAL_FLAME_K = 1500
+/** Smoke over a mass fire at full strength: vertical optical depth of several near large fires (visual estimate). */
+const VISUAL_SMOKE_TAU = 3
+/** Smoke left over the burned area once the fires are out, as a share of the full smoke, fading over a day. */
+const VISUAL_SMOKE_LINGER = 0.25
+const VISUAL_SMOKE_CLEAR_S = 86_400
 /** Share of the final darkening that the thermal pulse itself leaves (charred surfaces), before the fires burn the fuel. */
 const VISUAL_FLASH_CHAR = 0.4
 /** Impact melt starts superheated, above 2370 C in places (Timms et al. 2017, Earth Planet. Sci. Lett. 477, 52). */
@@ -52,6 +57,17 @@ export interface FireState {
   strength: number
   /** Burned share of the fuel 0..1. */
   charred: number
+  /** Vertical optical depth of the smoke over the burning ring. */
+  smokeTau: number
+}
+
+export interface VeilState {
+  /** Great-circle radius of the curved dust veil from ground zero (m); 0 = none. */
+  radiusM: number
+  /** Vertical optical depth. */
+  tau: number
+  /** Emitted radiance while the dust is hot, linear RGB in globe radiance units. */
+  radiance: [number, number, number]
 }
 
 export interface MeltState {
@@ -197,10 +213,34 @@ export function fireState(g: GroundModel, tS: number, out: FireState): FireState
   out.radiusM = f?.radiusM ?? 0
   out.strength = 0
   out.charred = 0
+  out.smokeTau = 0
   if (!f || tS <= 0) return out
   const ignited = smooth(0, f.igniteEndS, tS)
   out.strength = ignited * (0.5 + 0.5 * smooth(0, VISUAL_FIRE_PEAK_S, tS)) * Math.exp(-Math.max(0, tS - VISUAL_FIRE_PEAK_S) / VISUAL_FIRE_BURN_S)
   out.charred = ignited * (VISUAL_FLASH_CHAR + (1 - VISUAL_FLASH_CHAR) * (1 - Math.exp(-tS / VISUAL_FIRE_BURN_S)))
+  out.smokeTau = VISUAL_SMOKE_TAU * (out.strength + VISUAL_SMOKE_LINGER * out.charred * Math.exp(-tS / VISUAL_SMOKE_CLEAR_S))
+  return out
+}
+
+/** The part of a ground plume's spreading haze that the flat frame can no longer hold, laid on the curved Earth. */
+export function veilState(g: GroundModel, tS: number, out: VeilState): VeilState {
+  out.radiusM = 0
+  out.tau = 0
+  out.radiance.fill(0)
+  const p = g.schedule.plume
+  if (!p || !p.ground || tS <= 0) return out
+  const st = plumeState(p, tS)
+  const w = veilShare(st.radiusH)
+  if (!(w > 0)) return out
+  out.radiusM = st.radiusH
+  // Vertical path through the middle of the flat ball: twice its half height.
+  out.tau = 2 * st.sigma * st.radiusV * w
+  // The veil's share of the fireball power, spread over its area into the upper half space: mean radiance M / pi.
+  const fb = g.fireball
+  if (fb) {
+    const exitance = (w * fb.peakW * fireballPulse(fb, tS) * st.hotness) / (Math.PI * st.radiusH * st.radiusH)
+    addLight(out.radiance, fb.temperatureK, (UNITS_PER_W_M2 * efficacyRel(fb.temperatureK) * exitance) / Math.PI)
+  }
   return out
 }
 

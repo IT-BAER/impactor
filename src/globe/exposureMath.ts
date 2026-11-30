@@ -21,8 +21,9 @@ export const DEFAULT_EXPOSURE: ExposureParams = {
   // Vienna 19 km top-down (Nov, 11 UTC) metered -5.4 and looked right at the old fixed exposure 10.
   refLog2: -5.4,
   refEv: Math.log2(10),
-  // Sunlit orbit meters ~1.5 EV above it and must keep the old look; the noon Sahara meters ~3.6 EV above.
-  toleranceEv: 1.5,
+  // A small dead band keeps the exposure from pumping; brighter scenes (high summer sun ~1.5 EV, orbit ~1.5 EV,
+  // noon Sahara ~3.6 EV above) are brought back towards the same mid-grey like a camera would.
+  toleranceEv: 0.5,
   strength: 1.3,
   minEv: Math.log2(10) - 4,
   maxEv: Math.log2(10),

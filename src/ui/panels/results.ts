@@ -97,6 +97,12 @@ export function createResultsPanel(container: HTMLElement, opts: ResultsPanelOpt
       qrow('Mass', r.massKg),
       qrow('Energy', r.energyJ),
       qrow('Energy (TNT)', r.energyMt),
+      row('Hiroshima bombs (15 kt)', valueEl(r.comparisons.hiroshima, `${sig3(r.comparisons.hiroshima.value)} ×`)),
+      row('Tsar Bombas (50 Mt)', valueEl(r.comparisons.tsarBomba, `${sig3(r.comparisons.tsarBomba.value)} ×`)),
+      row(
+        'Nearest recorded impact',
+        valueEl(r.comparisons.nearestEvent.ratio, `${sig3(r.comparisons.nearestEvent.ratio.value)} × ${r.comparisons.nearestEvent.name} (${r.comparisons.nearestEvent.when})`),
+      ),
       qrow('Recurrence', r.recurrenceYears),
       qrow('Breakup altitude', r.entry.breakupAltitudeM),
       qrow('Airburst altitude', r.entry.airburstAltitudeM),

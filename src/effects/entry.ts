@@ -187,10 +187,19 @@ export function createEntry(env: PartEnv): Part {
         let jz = 0
         let jl = 1
         let cloudR = 0
+        // A ballistic vapour plume rises through the low-density wake and sweeps the trail away inside it.
+        let sweepH = 0
+        let sweepV = 0
+        let sweepZ = 0
         const pl = s.plume
         const ageEnd = t - (node.t[nd - 1] ?? 0)
         if (pl && t > 0 && ageEnd > 0) {
           const st = plumeState(pl, t)
+          if (pl.ballistic) {
+            sweepH = st.radiusH
+            sweepV = st.radiusV
+            sweepZ = st.centerZ
+          }
           const [wx, wy] = windAt(node.z[nd - 1]!)
           jx = -node.x[nd - 1]! - wx * ageEnd
           jy = -node.y[nd - 1]! - wy * ageEnd
@@ -204,8 +213,12 @@ export function createEntry(env: PartEnv): Part {
           const k = 1 - smooth(0, jl, node.len[i]!)
           const r0 = node.trailR[i]! + VISUAL_DUST_SPREAD_MS * age
           const r = r0 + k * k * Math.max(0, cloudR - r0)
-          const fade = smooth(0, 1.5, age) * Math.exp(-age / VISUAL_DUST_TRAIL_TAU_S)
           const z = node.z[i]!
+          let fade = smooth(0, 1.5, age) * Math.exp(-age / VISUAL_DUST_TRAIL_TAU_S)
+          if (sweepH > 0) {
+            const dz = Math.max(0, z - sweepZ) / sweepV
+            fade *= smooth(0.8, 1.2, Math.hypot(node.x[i]! / sweepH, node.y[i]! / sweepH, dz))
+          }
           const [wx, wy] = windAt(z)
           dustNodes.push(
             node.x[i]! + wx * age + k * jx,
