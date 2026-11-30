@@ -63,8 +63,8 @@ export function createEntry(env: PartEnv): Part {
   const glow = new SpriteBatch(2 + nf + n, cpuSpriteMaterial('emissive', shared), 'entry-glow')
   // Dust nodes: the path nodes, the burst point (L = 0) and the head while it flies.
   const nd = n > 0 ? n + 1 : 0
-  const dust = new TrailTube(nd + 1, trailMaterial(shared, DUST_ALBEDO_HIGH, DUST_ALBEDO_LOW), 'entry-dust')
-  const dustNodes = new TrailNodes(nd + 1)
+  const dust = new TrailTube(nd + 3, trailMaterial(shared, DUST_ALBEDO_HIGH, DUST_ALBEDO_LOW), 'entry-dust')
+  const dustNodes = new TrailNodes(nd + 3)
   const dustU = dust.mesh.material.uniforms
   group.add(dust.mesh, glow.mesh)
 
@@ -193,6 +193,8 @@ export function createEntry(env: PartEnv): Part {
         let jz = 0
         let jl = 1
         let cloudR = 0
+        // The part of the trail drawn into the cloud is the cloud's dust and fades with its optical depth.
+        let cloudVis = 1
         // A ballistic vapour plume rises through the low-density wake and sweeps the trail away inside it.
         let sweepH = 0
         let sweepV = 0
@@ -217,15 +219,17 @@ export function createEntry(env: PartEnv): Part {
           jz = st.centerZ - node.z[nd - 1]!
           jl = Math.max(3 * pl.radiusM, 3 * Math.hypot(jx, jy, jz))
           cloudR = 0.5 * st.radiusV
+          if (!pl.ballistic) cloudVis = Math.min(1, st.sigma * st.radiusV)
         }
         for (let i = 0; i < nd; i++) {
           const age = t - node.t[i]!
           if (age < 0) continue
           const k = 1 - smooth(0, jl, node.len[i]!)
           const r0 = node.trailR[i]! + VISUAL_DUST_SPREAD_MS * age
-          const r = r0 + k * k * Math.max(0, cloudR - r0)
+          // Dust drawn into the cloud takes its thickness, also when the cloud has flattened below the trail width.
+          const r = cloudR > 0 ? r0 + k * k * (cloudR - r0) : r0
           const z = node.z[i]!
-          let fade = smooth(0, 1.5, age) * Math.exp(-age / VISUAL_DUST_TRAIL_TAU_S)
+          let fade = smooth(0, 1.5, age) * Math.exp(-age / VISUAL_DUST_TRAIL_TAU_S) * (1 - k * k * (1 - cloudVis))
           if (sweepH > 0) {
             const dz = Math.max(0, z - sweepZ) / sweepV
             fade *= smooth(0.8, 1.2, Math.hypot(node.x[i]! / sweepH, node.y[i]! / sweepH, dz))
@@ -252,6 +256,7 @@ export function createEntry(env: PartEnv): Part {
           dustNodes.push(pt[0], pt[1], pt[2], pt[0], pt[1], pt[2], r, trailOpticalDepth(smp.energyLossJPerM, r), 0, m)
         }
       }
+      dustNodes.capEnds()
       dust.update(dustNodes)
       ;(dustU.uCamLocal!.value as Vector3).copy(f.camLocal)
       dustU.uTime!.value = t

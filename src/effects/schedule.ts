@@ -133,6 +133,13 @@ export class FrontTable {
     this.firstS = first
   }
 
+  /** Largest radius the front reaches in the table range (0 if it never starts). */
+  get maxRadiusM(): number {
+    let m = 0
+    for (const r of this.radii) if (r > m) m = r
+    return m
+  }
+
   /** First time the front reaches radiusM, or null if it never does in the table range. */
   timeAtRadius(radiusM: number): number | null {
     let prevT = 0
@@ -528,7 +535,8 @@ export function buildSchedule(result: ImpactResult, front: FrontFn): Schedule {
     if (strength > 0) {
       const tbl = new FrontTable(front, 'ejecta')
       const table = tbl.firstS !== null ? tbl : null
-      const maxRangeM = 8 * Rt
+      // The physics front ends at the ballistic reach; the curtain must fade out by then.
+      const maxRangeM = Math.min(8 * Rt, table?.maxRadiusM ?? Infinity)
       const tLand = table?.timeAtRadius(maxRangeM) ?? ballisticTimeS(maxRangeM)
       const fallbackFadeS = Math.max(60, 0.5 * tLand)
       ejecta = {
@@ -876,7 +884,9 @@ export function curtainState(e: EjectaParams, tS: number, front: FrontFn): Curta
   const t = Math.max(0, tS)
   const rim = Rt * Math.pow(Math.min(1, t / e.excavationS), 0.4)
   const f = e.frontSpeedMS !== null ? e.frontSpeedMS * t : e.table ? front('ejecta', t) : 0.5 * G * t * t
-  const baseRadiusM = Math.min(e.maxRangeM, Math.max(rim, f ?? 0))
+  // A front that has started and then ends has passed its reach: the curtain has landed, not fallen back to the rim.
+  const landed = f === null && e.table !== null && e.table.firstS !== null && t > e.table.firstS
+  const baseRadiusM = landed ? e.maxRangeM : Math.min(e.maxRangeM, Math.max(rim, f ?? 0))
   const heightM = Math.min(BALLISTIC_TOP_CAP_M, (CURTAIN_TOP_SPEED_RATIO - 1) * 0.5 * G * t * t)
   // The last, thinnest part of the curtain thins out over the final quarter of the modelled range.
   const alpha = e.strength * smooth(0, 0.05 * e.excavationS, t) * (1 - smooth(0.75 * e.maxRangeM, e.maxRangeM, baseRadiusM))

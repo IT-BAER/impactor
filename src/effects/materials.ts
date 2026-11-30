@@ -66,6 +66,8 @@ export function createSharedUniforms(noise: Data3DTexture): SharedUniforms {
 const ZENITH_OPTICAL_DEPTH = [0.076, 0.138, 0.295] as const
 /** Clear-sky diffuse irradiance on a horizontal surface as a fraction of the direct beam, per channel (blue sky). */
 const SKY_FRACTION = [0.1, 0.15, 0.26] as const
+/** Moon- and airglow-lit radiance per unit albedo on the night side; equals the globe's uNightAmbient and its ramp. */
+export const NIGHT_AMBIENT = 0.003
 
 /**
  * uSunColor = E_sun / pi: radiance of a white Lambertian surface facing the sun, in the globe's units
@@ -81,7 +83,8 @@ export function updateLighting(u: SharedUniforms, sunLocal: Vector3): void {
   const T = ZENITH_OPTICAL_DEPTH
   u.uSunColor.value.set(E[0] * Math.exp(-T[0] * air), E[1] * Math.exp(-T[1] * air), E[2] * Math.exp(-T[2] * air)).multiplyScalar(s)
   const k = Math.max(0, el) * s
-  u.uSkyColor.value.set(E[0] * SKY_FRACTION[0] * k, E[1] * SKY_FRACTION[1] * k, E[2] * SKY_FRACTION[2] * k).addScalar(2e-4)
+  const n = Math.min(1, Math.max(0, (0.06 - el) / 0.2))
+  u.uSkyColor.value.set(E[0] * SKY_FRACTION[0] * k, E[1] * SKY_FRACTION[1] * k, E[2] * SKY_FRACTION[2] * k).addScalar(NIGHT_AMBIENT * n * n * (3 - 2 * n))
 }
 
 function premultiplied(m: ShaderMaterial): ShaderMaterial {
@@ -451,7 +454,7 @@ uniform vec3 uImpactLightPos;
 uniform vec4 uImpactLight;
 ${TRAIL_VARYINGS}
 const mat3 NOISE_ROT = mat3(0.4926, 0.7926, -0.3593, -0.6365, 0.6097, 0.4724, 0.5935, -0.0040, 0.8049);
-// Material metres across the tube per tube radius.
+// Material metres across the tube per tube radius, for tubes thinner than this.
 const float CROSS_M = 900.0;
 const int TRAIL_STEPS = 8;
 
@@ -486,11 +489,21 @@ float billow(vec3 m) {
   return texture(uNoise, q / 2300.0).r * 0.6 + texture(uNoise, q.yzx / 870.0 + 0.37).r * 0.4;
 }
 
+// Lobes in proportion to the tube radius: cross-fade between the power-of-two zooms around CROSS_M / r. Fixed zoom
+// steps keep the pattern in place while the tube grows; a zoom that followed r would slide it along the trail.
+float billowAt(vec3 m, float r) {
+  float lv = log2(max(r, CROSS_M) / CROSS_M);
+  float fl = floor(lv);
+  float g = exp2(-fl);
+  return mix(billow(m * g), billow(m * (0.5 * g)), lv - fl);
+}
+
 // Material coordinate of a camera-relative point p near the segment.
 vec3 material(vec3 p, vec3 a, vec3 d, float L, out float f) {
   f = clamp(dot(p - a, d) / (L * L), 0.0, 1.0);
   vec3 rad = p - (a + d * f);
-  return mix(vMa.xyz, vMb.xyz, f) + rad * (CROSS_M / mix(vA.w, vB.w, f));
+  // Never fewer material metres across than along: a tube wider than CROSS_M would get stripes across its axis.
+  return mix(vMa.xyz, vMb.xyz, f) + rad * max(1.0, CROSS_M / mix(vA.w, vB.w, f));
 }
 
 void main() {
@@ -526,7 +539,7 @@ void main() {
     vec3 m = material(p, a, d, L, fi);
     float ri = mix(vA.w, vB.w, fi);
     vec3 rad = p - (a + d * fi);
-    float nl = billow(m);
+    float nl = billowAt(m, ri);
     // Outline noise scales the local radius by s; sigma0 / s^2 keeps the width-integrated mass of the model.
     float s = 0.7 + 0.6 * nl;
     float prof = max(0.0, 1.0 - dot(rad, rad) / (ri * ri * s * s));
@@ -564,7 +577,8 @@ void main() {
   vec3 alb = mix(uAlbedoHigh, uAlbedoLow, mix(vMa.w, vMb.w, f)) * (0.8 + 0.4 * n0);
   // Sunlight reflected by the ground reaches the underside (Lambertian ground, albedo about 0.3 for land);
   // without it the shadow side is lit by the sky alone and reads as a dark blue band.
-  float bounce = 0.3 * max(uSunLocal.z, 0.0) * max(-nrm.z, 0.0);
+  // (1 - nz) / 2 is the view factor from the surface to the ground plane: a side facing the horizon sees half ground.
+  float bounce = 0.3 * max(uSunLocal.z, 0.0) * 0.5 * (1.0 - nrm.z);
   vec3 c = alb * (uSkyColor * (0.7 + 0.3 * nrm.z) + uSunColor * (lam + fwd + bounce));
   // The entry head or the fireball lights the dust near it, many times brighter than the sun close by.
   vec3 toL = uImpactLightPos - pm;
@@ -984,7 +998,8 @@ float density(vec3 p, out float core) {
   float b = shapeBall(p);
   float s = shapeStem(p);
   if (b < -0.35 && s < -0.35) return 0.0;
-  vec3 q = vec3(p.xy / uBall.y, (p.z - groundZ(p.xy) - uBall.x) / uBall.z);
+  // Noise in metres per cloud thickness: a wide flat cloud gets many lobes along its rim, not a few stretched ones.
+  vec3 q = vec3(p.xy, p.z - groundZ(p.xy) - uBall.x) / min(uBall.y, 2.0 * uBall.z);
   float n = fbm(q * 0.55 + vec3(0.0, 0.0, -uPhase));
   // Noise lobes taper to zero inside the march boxes (ball 1.3 radii, stem 1.4), so no box face cuts them.
   float db = smoothstep(0.0, 0.45, b + (n - 0.5) * 0.7) * smoothstep(-0.3, -0.1, b);

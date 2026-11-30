@@ -58,7 +58,10 @@ export async function fetchBitmap(url: string, signal?: AbortSignal): Promise<Im
 export async function fetchEoxBitmap(url: string, signal?: AbortSignal): Promise<ImageBitmap | null> {
   const res = await fetch(url, { signal, mode: 'cors', credentials: 'omit' })
   if (!res.ok) throw new HttpError(url, res.status)
-  if (res.headers.get('content-type')?.startsWith('image/png')) return null
+  if (res.headers.get('content-type')?.startsWith('image/png')) {
+    await res.body?.cancel()
+    return null
+  }
   const blob = await res.blob()
   return createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
 }

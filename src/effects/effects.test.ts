@@ -5,7 +5,8 @@ import { physics } from '../physics'
 import { modelOf } from '../physics/impact'
 import { effectsFixtures, fixtureFrontRadiusM } from './fixtures'
 import { createImpactVisual } from './index'
-import { blackbodyLuminanceRel, blackbodyRadiance } from './blackbody'
+import { blackbodyLuminanceRel, blackbodyRadiance, SUN_IRRADIANCE_TOA } from './blackbody'
+import { NIGHT_AMBIENT, type SharedUniforms, updateLighting } from './materials'
 import { billboardBasis, capsuleFlux, chainHalfLength, EMISSIVE_DISC_FLUX, EMISSIVE_LINE_FLUX, EMISSIVE_TAIL, emissiveFalloff } from './sprites'
 import { limitRadiusSlope, TRAIL_SEG_STRIDE, trailColumn, TrailNodes, trailSegments } from './trail'
 import {
@@ -26,6 +27,7 @@ import {
   type SubEffect,
   trailOpticalDepth,
   trailRadiusM,
+  VISUAL_DUST_SPREAD_MS,
   VISUAL_GLOW_SCALE_HEIGHTS,
   VISUAL_TRAIL_WIDTH_FRAC,
   visualFireball,
@@ -291,6 +293,29 @@ describe('physical visual quantities', () => {
     expect(at(0.6).alpha).toBeGreaterThan(0.5)
   })
 
+  it('the ejecta curtain never shrinks back to the crater and is gone once the last ballistic ejecta have landed', () => {
+    for (const [d, rho, u] of [
+      [50, 7800, 12_800],
+      [1000, 3000, 20_000],
+    ] as const) {
+      const r = physics.computeImpact({
+        impactor: { diameterM: d, densityKgM3: rho },
+        entry: { velocityMS: u, angleDeg: 45, azimuthDeg: 60 },
+        target: { point: { latDeg: 35, lonDeg: -111 }, rock: 'sedimentary', waterDepthM: 0 },
+      })
+      const front = (f: Parameters<typeof physics.frontRadiusM>[1], t: number) => physics.frontRadiusM(r, f, t)
+      const e = buildSchedule(r, front).ejecta!
+      let prev = 0
+      for (let t = 0.5; t < e.endS; t *= 1.05) {
+        const b = curtainState(e, t, front).baseRadiusM
+        expect(b).toBeGreaterThanOrEqual(prev)
+        prev = b
+      }
+      const end = physics.timeline(r).find((ev) => ev.id === 'ejecta-end')!.tS
+      expect(curtainState(e, end * 1.01, front).alpha).toBe(0)
+    }
+  })
+
   it('the ejecta curtain is a 45 degree ballistic cone whose top holds the fastest quarter of the ejecta in flight', () => {
     const r = fixture('stony1kmLand')
     const front = fixtureFrontRadiusM(r)
@@ -512,6 +537,34 @@ describe('billboard basis', () => {
 
 })
 
+describe('trail end caps', () => {
+  it('adds a faded node of half the radius one radius beyond each end, so the tube ends soft and round', () => {
+    const b = new TrailNodes(6)
+    b.push(0, 0, 10_000, 0, 0, 10_000, 400, 0.5, 0.8, 0.1)
+    b.push(1000, 0, 10_000, 1000, 0, 10_000, 500, 0.5, 0.9, 0.2)
+    b.push(2000, 0, 10_000, 2000, 0, 10_000, 600, 0.5, 1, 0.3)
+    b.capEnds()
+    expect(b.count).toBe(5)
+    expect([b.p[0], b.p[1], b.p[2]]).toEqual([-400, 0, 10_000])
+    expect([b.m[0], b.m[2]]).toEqual([-400, 10_000])
+    expect([b.r[0], b.fade[0], b.tau[0], b.mix[0]]).toEqual([200, 0, 0.5, 0.1])
+    expect([b.p[3], b.r[1], b.fade[1]]).toEqual([0, 400, 0.8])
+    expect([b.p[12], b.p[14], b.r[4], b.fade[4], b.mix[4]]).toEqual([2600, 10_000, 300, 0, 0.3])
+  })
+
+  it('leaves a trail alone when it has fewer than two nodes or no room for the caps', () => {
+    const one = new TrailNodes(3)
+    one.push(0, 0, 0, 0, 0, 0, 100, 1, 1, 0)
+    one.capEnds()
+    expect(one.count).toBe(1)
+    const full = new TrailNodes(2)
+    full.push(0, 0, 0, 0, 0, 0, 100, 1, 1, 0)
+    full.push(500, 0, 0, 500, 0, 0, 100, 1, 1, 0)
+    full.capEnds()
+    expect(full.count).toBe(2)
+  })
+})
+
 describe('dust trail tube', () => {
   type V = [number, number, number]
   const SPACING = 1140
@@ -647,11 +700,56 @@ describe('dust trail tube', () => {
         const len = Math.hypot(at(seg, k, 4) - at(seg, k, 0), at(seg, k, 5) - at(seg, k, 1), at(seg, k, 6) - at(seg, k, 2))
         expect(len).toBeLessThan(2 * SPACING)
       }
-      // The lower end sits in the cloud centre (the plume volume is centred on the burst axis).
+      // The lower end sits in the cloud centre (the plume volume is centred on the burst axis); the last
+      // segment is the faded end cap beyond it.
       const st = plumeState(s.plume!, t)
-      const e = (n - 1) * TRAIL_SEG_STRIDE
+      expect(at(seg, n - 1, 25)).toBe(0)
+      const e = (n - 2) * TRAIL_SEG_STRIDE
       expect(Math.hypot(seg[e + 4]!, seg[e + 5]!, seg[e + 6]! - st.centerZ)).toBeLessThan(1)
     }
+    v.dispose()
+  })
+
+  it('the trail end drawn into an airburst cloud fades with the cloud instead of outliving it', () => {
+    const r = fixture('airburst20m')
+    const p = buildSchedule(r, fixtureFrontRadiusM(r)).plume!
+    const ctx = makeCtx(r)
+    const v = createImpactVisual(ctx, r)
+    for (const t of [p.stabS + 4 * p.fadeS, p.stabS + 6 * p.fadeS]) {
+      v.update(t, 0)
+      let mesh: { visible: boolean; geometry: { instanceCount: number; attributes: Record<string, { array: Float32Array }> } } | null = null
+      ctx.root.traverse((o) => {
+        if (o.name === 'entry-dust') mesh = o as unknown as typeof mesh
+      })
+      const m = mesh!
+      expect(m.visible && m.geometry.instanceCount > 2).toBe(true)
+      const st = plumeState(p, t)
+      expect(at(m.geometry.attributes.iA!.array, m.geometry.instanceCount - 2, 25)).toBeLessThanOrEqual(Math.min(1, st.sigma * st.radiusV) + 1e-6)
+    }
+    v.dispose()
+  })
+
+  it('the trail end inside a flattened airburst cloud is no thicker than the cloud', () => {
+    const r = physics.computeImpact({
+      impactor: { diameterM: 200, densityKgM3: 600 },
+      entry: { velocityMS: 50_000, angleDeg: 30, azimuthDeg: 60 },
+      target: { point: { latDeg: 48.85, lonDeg: 2.35 }, rock: 'crystalline', waterDepthM: 0 },
+    })
+    expect(r.regime).toBe('airburst')
+    const p = buildSchedule(r, fixtureFrontRadiusM(r)).plume!
+    const ctx = makeCtx(r)
+    const v = createImpactVisual(ctx, r)
+    const t = 7200
+    v.update(t, 0)
+    let mesh: { visible: boolean; geometry: { instanceCount: number; attributes: Record<string, { array: Float32Array }> } } | null = null
+    ctx.root.traverse((o) => {
+      if (o.name === 'entry-dust') mesh = o as unknown as typeof mesh
+    })
+    const m = mesh!
+    expect(m.visible && m.geometry.instanceCount > 2).toBe(true)
+    const cloudHalf = 0.5 * plumeState(p, t).radiusV
+    expect(VISUAL_DUST_SPREAD_MS * t).toBeGreaterThan(cloudHalf)
+    expect(at(m.geometry.attributes.iA!.array, m.geometry.instanceCount - 2, 7)).toBeLessThanOrEqual(cloudHalf * 1.001)
     v.dispose()
   })
 
@@ -820,5 +918,28 @@ describe('blown-out plume and haze handover', () => {
       expect(p.ground).toBe(false)
       expect(plumeState(p, p.endS).radiusH).toBeLessThan(FLAT_HAZE_LIMIT_M)
     }
+  })
+})
+
+describe('effect lighting', () => {
+  const light = (el: number): SharedUniforms => {
+    const u = { uSunLocal: { value: new Vector3() }, uSunColor: { value: new Vector3() }, uSkyColor: { value: new Vector3() } }
+    updateLighting(u as unknown as SharedUniforms, new Vector3(Math.sqrt(1 - el * el), 0, el))
+    return u as unknown as SharedUniforms
+  }
+
+  it('at night dust gets the night ambient of the ground, so a plume is not a black hole in a visible landscape', () => {
+    const u = light(-0.5)
+    expect(u.uSunColor.value.length()).toBe(0)
+    for (const c of u.uSkyColor.value.toArray()) expect(c).toBeCloseTo(NIGHT_AMBIENT, 6)
+  })
+
+  it('in daylight the night ambient is off', () => {
+    const noon = light(0.9).uSkyColor.value
+    const sky = light(0.9).uSunColor.value
+    expect(noon.x).toBeGreaterThan(0)
+    expect(sky.x).toBeGreaterThan(0)
+    const k = 0.9 * (1 / Math.PI)
+    expect(noon.x).toBeCloseTo(SUN_IRRADIANCE_TOA[0] * 0.1 * k, 6)
   })
 })

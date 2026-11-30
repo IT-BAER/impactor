@@ -31,6 +31,7 @@ export function createSharedTileUniforms(atmosphere = AtmosphereParameters.DEFAU
     altitudeCorrection: new Uniform(new Vector3()),
     uBlendRange: new Uniform(new Vector2(7e5, 2e6)),
     uNightIntensity: new Uniform(0.06),
+    // Equal to NIGHT_AMBIENT in effects/materials.ts: dust and ground share the night light.
     uNightAmbient: new Uniform(0.003),
     ATMOSPHERE: atmosphere.toUniform(),
     SUN_SPECTRAL_RADIANCE_TO_LUMINANCE: new Uniform(atmosphere.sunRadianceToRelativeLuminance),

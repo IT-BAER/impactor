@@ -61,6 +61,34 @@ export class TrailNodes {
     this.fade[i] = fade
     this.mix[i] = mix
   }
+
+  /** Soft round ends: a faded node of half the radius one radius beyond each end; the flat end planes then carry no dust. */
+  capEnds(): void {
+    const n = this.count
+    if (n < 2 || n + 2 > this.capacity) return
+    for (const a of [this.p, this.m]) a.copyWithin(3, 0, 3 * n)
+    for (const a of [this.r, this.tau, this.fade, this.mix]) a.copyWithin(1, 0, n)
+    this.count = n + 2
+    this.cap(0, 1, 2)
+    this.cap(n + 1, n, n - 1)
+  }
+
+  private cap(c: number, end: number, inner: number): void {
+    const p = this.p
+    const dx = p[3 * end]! - p[3 * inner]!
+    const dy = p[3 * end + 1]! - p[3 * inner + 1]!
+    const dz = p[3 * end + 2]! - p[3 * inner + 2]!
+    const s = this.r[end]! / Math.max(1e-9, Math.hypot(dx, dy, dz))
+    for (let j = 0; j < 3; j++) {
+      const dj = j === 0 ? dx : j === 1 ? dy : dz
+      p[3 * c + j] = p[3 * end + j]! + s * dj
+      this.m[3 * c + j] = this.m[3 * end + j]! + s * dj
+    }
+    this.r[c] = 0.5 * this.r[end]!
+    this.tau[c] = this.tau[end]!
+    this.fade[c] = 0
+    this.mix[c] = this.mix[end]!
+  }
 }
 
 /** Lower Lipschitz envelope of node radii along the path (len = distance along the path): |dr/dlen| <= slope, no node grows. */
