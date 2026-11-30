@@ -48,7 +48,8 @@ float vaporCover(float arc) {
 // T^4 = 3/4 Teff^4 (tau + 2/3); Wien's law at each channel's wavelength scales the blackbody at Teff to it.
 vec3 vaporLimb(float mu) {
   float t = pow(0.75 * (mu + 2.0 / 3.0), 0.25);
-  vec3 x = 0.014388 / (vec3(610e-9, 550e-9, 465e-9) * max(uVaporTemp, 1.0));
+  // Floor at 1000 K: without a layer uVaporTemp is 0, and Inf times zero coverage would be NaN (black).
+  vec3 x = 0.014388 / (vec3(610e-9, 550e-9, 465e-9) * max(uVaporTemp, 1000.0));
   return exp(x * (1.0 - 1.0 / t));
 }
 float vaporCells(vec3 up, float footKm) {
