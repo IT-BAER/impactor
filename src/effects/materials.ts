@@ -12,6 +12,7 @@ import {
   Vector3,
   Vector4,
 } from 'three'
+import { G_E } from '../physics/constants'
 import { MAX_RADIANCE, SUN_IRRADIANCE_TOA } from './blackbody'
 import { EMISSIVE_DISC_FLUX, EMISSIVE_LINE_FLUX } from './sprites'
 import { fxTexture } from './textures'
@@ -351,7 +352,7 @@ export function ballisticMaterial(shared: SharedUniforms, albedo: Vector3): Shad
     shared,
     {
       uTime: { value: 0 },
-      uG: { value: 9.81 },
+      uG: { value: G_E },
       uFade: { value: 60 },
       uGrowth: { value: 1 },
       uRise: { value: 0 },

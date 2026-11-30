@@ -1,6 +1,7 @@
 // TEST FIXTURES ONLY: hand-made ImpactResult objects for the effects harness and unit tests.
 // Values are plausible orders of magnitude, not physics output; never use them in the game.
 import type { EntrySample, Front, ImpactResult, Quantity, Scenario, Unit } from '../contracts'
+import { G_E } from '../physics/constants'
 
 const FIXTURE_SOURCE = { id: 'fixture', note: 'visual test data, not physics output' }
 const MT_J = 4.184e15
@@ -333,7 +334,7 @@ export function fixtureFrontRadiusM(result: ImpactResult): (front: Front, tS: nu
       }
       case 'ejecta': {
         if (!result.crater) return null
-        return result.crater.transientDiameterM.value / 2 + 0.5 * 9.81 * tS * tS
+        return result.crater.transientDiameterM.value / 2 + 0.5 * G_E * tS * tS
       }
     }
   }

@@ -3,10 +3,11 @@
 // result has no field for a purely visual quantity (cloud lifetimes, drift), a named
 // VISUAL_ constant or a stated kinematic estimate is used instead.
 import type { EntrySample, FireballResult, Front, ImpactResult, Quantity, Regime } from '../contracts'
+import { G_E } from '../physics/constants'
 import { modelOf } from '../physics/impact'
 import { blackbodyLuminanceRel, SUN_DISC_LUMINANCE } from './blackbody'
 
-export const G = 9.81
+export const G = G_E
 export const EARTH_RADIUS_M = 6_371_000
 const MT_J = 4.184e15
 

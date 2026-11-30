@@ -18,6 +18,7 @@ import {
   ejectaArrivalS,
   flashCurve,
   FLAT_HAZE_LIMIT_M,
+  G,
   headGlowFluxFactor,
   headGlowRadiusM,
   headGlowUncappedRadiusM,
@@ -194,7 +195,7 @@ describe('sub-effect timing per regime', () => {
     expect(e.transientRadiusM).toBeCloseTo(Rt, 3)
     expect(e.maxRangeM).toBeCloseTo(Math.min(8 * Rt, EARTH_RADIUS_M / 2), 3)
     expect(e.strength).toBe(1)
-    const vc = Math.sqrt(9.81 * EARTH_RADIUS_M)
+    const vc = Math.sqrt(G * EARTH_RADIUS_M)
     expect(ejectaArrivalS(e, 2e6)).toBeCloseTo(2e6 / vc, 6)
     for (const v of [e.excavationS, e.fallbackFadeS, e.endS]) expect(Number.isFinite(v) && v > 0).toBe(true)
     expect(curtainState(e, 250, front).baseRadiusM).toBeCloseTo(250 * vc, 0)
@@ -242,7 +243,7 @@ describe('physical visual quantities', () => {
       oceanShare: q(0.25, ''),
       meltShare: q(0, ''),
     }
-    const handoverS = 6.8e6 / Math.sqrt(9.81 * 6_371_000)
+    const handoverS = 6.8e6 / Math.sqrt(G * 6_371_000)
     expect(visualFireball(r)!.irradiationDurationS.value).toBeCloseTo(handoverS, 6)
     expect(visualFireball(r)!.radiusM).toEqual(fb.radiusM)
     const plume = buildSchedule(r, fixtureFrontRadiusM(r)).plume!
@@ -324,7 +325,7 @@ describe('physical visual quantities', () => {
     const k = Math.pow(0.25, -1 / 1.2)
     for (const t of [10, 25, 40]) {
       const cs = curtainState(e, t, front)
-      expect(cs.heightM / ((k - 1) * 0.5 * 9.81 * t * t)).toBeCloseTo(1, 6)
+      expect(cs.heightM / ((k - 1) * 0.5 * G * t * t)).toBeCloseTo(1, 6)
     }
     expect(curtainState(e, 0, front).heightM).toBe(0)
   })
