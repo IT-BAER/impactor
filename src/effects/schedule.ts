@@ -410,10 +410,15 @@ export function buildSchedule(result: ImpactResult, front: FrontFn): Schedule {
   const water = w0 && w0.depthM >= VISUAL_MIN_WATER_FRACTION * result.scenario.impactor.diameterM ? w0 : null
   const lastSample = profile[profile.length - 1]
   const terminalScale = lastSample ? 3 * headGlowRadiusM(lastSample) : 10
-  const scaleM = fb?.radiusM.value ?? (crater ? crater.transientDiameterM.value / 2 : terminalScale)
+  // A planet-scale body takes about L / v to bury itself (contact and compression, Melosh 1989, ch. 4); the
+  // jetting region is about the size of the body.
+  const planet = result.regime === 'planetScale'
+  const bodyD = result.scenario.impactor.diameterM
+  const contactS = bodyD / result.scenario.entry.velocityMS
+  const scaleM = fb?.radiusM.value ?? (crater ? crater.transientDiameterM.value / 2 : planet ? bodyD / 2 : terminalScale)
 
   const tau1S = fb ? Math.max(0.01, fb.maxRadiationTimeS.value) : 0.05
-  const tau2S = fb ? Math.max(4 * tau1S, fb.irradiationDurationS.value / 3) : 0.5
+  const tau2S = fb ? Math.max(4 * tau1S, fb.irradiationDurationS.value / 3) : planet ? Math.max(0.5, contactS) : 0.5
   const flash: FlashParams = {
     tau1S,
     tau2S,
@@ -530,7 +535,8 @@ export function buildSchedule(result: ImpactResult, front: FrontFn): Schedule {
     entryEndS,
     breakupS,
     ionEndS: entryEndS + 8 * VISUAL_ION_TAU_S,
-    dustEndS: entryEndS + 6 * VISUAL_DUST_TRAIL_TAU_S,
+    // A body far larger than the atmosphere punches a hole through it instead of leaving a meteor trail.
+    dustEndS: planet ? entryStartS : entryEndS + 6 * VISUAL_DUST_TRAIL_TAU_S,
     path,
     flash,
     plume,

@@ -40,6 +40,18 @@ function burnup(): ImpactResult {
   return r
 }
 
+/** A 1000 km body at 20 km/s: outside the scaling laws, so no crater or fireball. */
+function planetScale(): ImpactResult {
+  const r = structuredClone(fixture('chicxulub10km'))
+  r.regime = 'planetScale'
+  r.scenario.impactor.diameterM = 1e6
+  r.scenario.entry.velocityMS = 20_000
+  r.crater = null
+  r.fireball = null
+  r.entry.surfaceVelocityMS = null
+  return r
+}
+
 function on(result: ImpactResult, tS: number): SubEffect[] {
   const s = buildSchedule(result, fixtureFrontRadiusM(result))
   const a = activeEffects(s, tS)
@@ -148,6 +160,15 @@ describe('sub-effect timing per regime', () => {
       const a = on(r, t)
       for (const k of ['fireball', 'shock', 'ejecta', 'haze', 'waterCavity'] as const) expect(a).not.toContain(k)
     }
+  })
+
+  it('planet scale: no meteor dust trail, and a flash of body size for the contact time L/v', () => {
+    const r = planetScale()
+    for (const t of [r.entry.profile[0]!.tS + 1, -0.5, 0, 60, 3600]) expect(on(r, t)).not.toContain('dustTrail')
+    const s = buildSchedule(r, fixtureFrontRadiusM(r))
+    expect(s.flash.scaleM).toBeCloseTo(0.5e6, 0)
+    expect(s.flash.tau2S).toBeCloseTo(1e6 / 20_000, 6)
+    expect(on(r, 40)).toContain('flash')
   })
 
   it('nothing from the impact is active before entry starts', () => {
