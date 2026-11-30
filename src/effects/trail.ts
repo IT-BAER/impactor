@@ -7,7 +7,7 @@ import {
   Mesh,
   type ShaderMaterial,
 } from 'three'
-import { depthTwin, FX_DEPTH_ORDER } from './materials'
+import { addDepthTwins } from './materials'
 
 type V3 = readonly [number, number, number]
 
@@ -100,8 +100,10 @@ export function limitRadiusSlope(len: ArrayLike<number>, r: Float64Array, slope:
 /**
  * Tube segments between consecutive nodes. Each segment is clipped by the planes at its two joints (the
  * bisector of the neighbouring directions), so the slabs of neighbouring segments meet without gap or overlap.
+ * With a camera position the segments come out back to front (midpoint distance): the slabs blend premultiplied
+ * "over", so a far slab drawn after a near one would show its cut face through it.
  */
-export function trailSegments(nodes: TrailNodes, out: Float32Array): number {
+export function trailSegments(nodes: TrailNodes, out: Float32Array, cam?: V3, scratch?: Float32Array): number {
   const n = nodes.count
   const p = nodes.p
   const dir = (k: number, o: [number, number, number]): void => {
@@ -159,7 +161,21 @@ export function trailSegments(nodes: TrailNodes, out: Float32Array): number {
     cur[1] = next[1]
     cur[2] = next[2]
   }
+  if (cam && count > 1) sortBackToFront(out, count, cam, scratch)
   return count
+}
+
+function sortBackToFront(seg: Float32Array, count: number, cam: V3, scratch?: Float32Array): void {
+  const S = TRAIL_SEG_STRIDE
+  const dist = new Float64Array(count)
+  for (let k = 0; k < count; k++) {
+    const o = k * S
+    dist[k] = Math.hypot(0.5 * (seg[o]! + seg[o + 4]!) - cam[0], 0.5 * (seg[o + 1]! + seg[o + 5]!) - cam[1], 0.5 * (seg[o + 2]! + seg[o + 6]!) - cam[2])
+  }
+  const order = Array.from({ length: count }, (_, k) => k).sort((x, y) => dist[y]! - dist[x]!)
+  const src = scratch && scratch.length >= count * S ? scratch : new Float32Array(count * S)
+  src.set(seg.subarray(0, count * S))
+  for (let k = 0; k < count; k++) seg.set(src.subarray(order[k]! * S, (order[k]! + 1) * S), k * S)
 }
 
 /** 1D clip of [u0, u1] to g0 + g1 u >= 0 (> 0 if open), so a ray lying in a joint plane counts once. */
@@ -237,8 +253,10 @@ const QUAD_POS = new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0])
 export class TrailTube {
   readonly mesh: Mesh<InstancedBufferGeometry, ShaderMaterial>
   private readonly buf: InstancedInterleavedBuffer
+  private readonly scratch: Float32Array
 
   constructor(capacity: number, material: ShaderMaterial, name: string) {
+    this.scratch = new Float32Array(Math.max(1, capacity) * TRAIL_SEG_STRIDE)
     const g = new InstancedBufferGeometry()
     g.setAttribute('position', new BufferAttribute(QUAD_POS.slice(), 3))
     g.setIndex([0, 1, 2, 0, 2, 3])
@@ -259,16 +277,13 @@ export class TrailTube {
     this.mesh = new Mesh(g, material)
     this.mesh.name = name
     this.mesh.frustumCulled = false
-    // Child, so it follows the tube's visibility; shares geometry and uniforms.
-    const depth = new Mesh(g, depthTwin(material))
-    depth.name = `${name}-depth`
-    depth.frustumCulled = false
-    depth.renderOrder = FX_DEPTH_ORDER
-    this.mesh.add(depth)
+    // Children, so they follow the tube's visibility; they share geometry and uniforms.
+    addDepthTwins(this.mesh, material, name)
   }
 
-  update(nodes: TrailNodes): void {
-    const n = trailSegments(nodes, this.buf.array as Float32Array)
+  /** cam: camera position in the same frame as the nodes. */
+  update(nodes: TrailNodes, cam: V3): void {
+    const n = trailSegments(nodes, this.buf.array as Float32Array, cam, this.scratch)
     this.mesh.geometry.instanceCount = n
     this.buf.clearUpdateRanges()
     this.buf.addUpdateRange(0, n * TRAIL_SEG_STRIDE)

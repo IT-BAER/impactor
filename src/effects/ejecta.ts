@@ -1,5 +1,5 @@
 import { Group, Mesh, Vector3 } from 'three'
-import { ballisticMaterial, depthTwin, FX_DEPTH_ORDER, SHEET_RAYS, sheetMaterial } from './materials'
+import { addDepthTwins, ballisticMaterial, SHEET_RAYS, sheetMaterial } from './materials'
 import { blackbodyRadiance } from './blackbody'
 import { vaporEmissivity } from './ground'
 import type { Frame, Part, PartEnv } from './part'
@@ -60,11 +60,7 @@ export function createEjecta(env: PartEnv): Part | null {
   // The curtain carries the same rays as the particles.
   cMat.uniforms.uRays!.value = rays.map((a) => a / (Math.PI * 2))
   cMat.uniforms.uRayAmp!.value = 1
-  const curtainDepth = new Mesh(curtain.geometry, depthTwin(cMat))
-  curtainDepth.name = 'ejecta-curtain-depth'
-  curtainDepth.frustumCulled = false
-  curtainDepth.renderOrder = FX_DEPTH_ORDER
-  curtain.add(curtainDepth)
+  const curtainDepths = addDepthTwins(curtain, cMat, 'ejecta-curtain')
   group.add(curtain, particles)
   // In a giant impact the ejecta fly inside the rock-vapour atmosphere and glow at its temperature.
   const vapor = env.result.vapor
@@ -94,7 +90,7 @@ export function createEjecta(env: PartEnv): Part | null {
       pMat.dispose()
       curtain.geometry.dispose()
       cMat.dispose()
-      curtainDepth.material.dispose()
+      for (const d of curtainDepths) d.material.dispose()
     },
   }
 }

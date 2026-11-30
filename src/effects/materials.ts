@@ -2,9 +2,11 @@
 // GPU only sees small coordinates; modelViewMatrix carries the ECEF placement.
 import {
   AddEquation,
+  type BufferGeometry,
   CustomBlending,
   type Data3DTexture,
   DoubleSide,
+  Mesh,
   OneFactor,
   OneMinusSrcAlphaFactor,
   ShaderMaterial,
@@ -534,6 +536,11 @@ void main() {
   float nsum = 0.0;
   float f = 0.0;
   float rn = 0.0;
+  // Impact light intensity gathered per sample, weighted by its dust: the source can sit next to the tube, and one
+  // light position per slab (its chord middle) gives every segment its own brightness step.
+  float lw = 0.0;
+  float wtot = 0.0;
+  float lfwd = 0.0;
   for (int i = 0; i < TRAIL_STEPS; i++) {
     vec3 p = rd * (tm + u.x + (float(i) + 0.5) / float(TRAIL_STEPS) * du);
     float fi;
@@ -545,7 +552,15 @@ void main() {
     float s = 0.7 + 0.6 * nl;
     float prof = max(0.0, 1.0 - dot(rad, rad) / (ri * ri * s * s));
     float sigma0 = 4.0 * mix(vNa.w, vNb.w, fi) / (PI * ri * s * s);
-    col += sigma0 * prof * max(0.0, 1.0 + 2.6 * (nl - 0.5));
+    float wi = sigma0 * prof * max(0.0, 1.0 + 2.6 * (nl - 0.5));
+    col += wi;
+    wtot += wi;
+    vec3 toLi = uImpactLightPos - (p + uCamLocal);
+    float d2 = dot(toLi, toLi);
+    vec3 dli = toLi * inversesqrt(max(d2, 1e-6));
+    float ei = wi / (d2 + uImpactLight.w);
+    lw += ei;
+    lfwd += ei * pow(max(0.0, dot(rd, dli)), 8.0);
     nsum += nl;
     f += fi;
     rn += ri;
@@ -561,7 +576,7 @@ void main() {
   col *= mix(vF.x, vF.y, f) * smoothstep(0.0, 0.35 * r, pm.z - groundZ(pm.xy));
   float alpha = 1.0 - exp(-col);
   #ifdef FX_DEPTH
-  if (alpha < 0.5) discard;
+  if (alpha < FX_DEPTH_ALPHA) discard;
   gl_FragColor = vec4(0.0);
   return;
   #endif
@@ -582,11 +597,13 @@ void main() {
   float bounce = 0.3 * max(uSunLocal.z, 0.0) * 0.5 * (1.0 - nrm.z);
   vec3 c = alb * (uSkyColor * (0.7 + 0.3 * nrm.z) + uSunColor * (lam + fwd + bounce));
   // The entry head or the fireball lights the dust near it, many times brighter than the sun close by.
-  vec3 toL = uImpactLightPos - pm;
-  vec3 dirL = normalize(toL);
-  vec3 eL = uImpactLight.rgb / (dot(toL, toL) + uImpactLight.w);
-  float lamL = clamp(dot(nrm, dirL) * 0.8 + 0.2, 0.0, 1.0);
-  float fwdL = pow(max(0.0, dot(rd, dirL)), 8.0) * 0.6 * (1.0 - alpha);
+  vec3 eL = uImpactLight.rgb * (lw / max(wtot, 1e-30));
+  // Direction from the ray's closest point to the axis, the point the normal belongs to: the same for every slab
+  // the ray crosses, where a per-slab sample average steps at each joint. Wrapped with a floor: thin edge dust and
+  // multiple scattering light the far side too, and the exposure near the head leaves no sun or sky to fill it.
+  float hl = 0.5 + 0.5 * dot(nrm, normalize(uImpactLightPos - (rd * (tm + uc) + uCamLocal)));
+  float lamL = 0.15 + 0.85 * hl * hl;
+  float fwdL = lfwd / max(lw, 1e-30) * 0.6 * (1.0 - alpha);
   c += alb * eL * RECIPROCAL_PI * (lamL + fwdL);
   gl_FragColor = vec4(c * alpha, alpha);
   #include <tonemapping_fragment>
@@ -595,17 +612,17 @@ void main() {
 `
 
 /**
- * Depth-only twin of a ray-marched effect material: writes depth where the effect is at least half opaque.
+ * Depth-only twin of a ray-marched effect material: writes depth where the effect opacity reaches `cut`.
  * The effects blend without depth, so the aerial-perspective pass would otherwise haze them with the depth of
- * whatever lies behind (near the limb the far ground, so the effect fades into the haze). Draw it after all
- * blended effects (renderOrder FX_DEPTH_ORDER); it shares the uniforms of the colour material.
+ * whatever lies behind (near the limb the far ground, so the effect fades into the haze). It shares the uniforms
+ * of the colour material; addDepthTwins draws it in the two passes an effect needs.
  */
-export function depthTwin(m: ShaderMaterial): ShaderMaterial {
+export function depthTwin(m: ShaderMaterial, cut: number): ShaderMaterial {
   const d = new ShaderMaterial({
     vertexShader: m.vertexShader,
     fragmentShader: m.fragmentShader,
     uniforms: m.uniforms,
-    defines: { ...m.defines, FX_DEPTH: 1 },
+    defines: { ...m.defines, FX_DEPTH: 1, FX_DEPTH_ALPHA: cut.toFixed(3) },
     side: m.side,
   })
   d.colorWrite = false
@@ -619,6 +636,38 @@ export function depthTwin(m: ShaderMaterial): ShaderMaterial {
  * globe's cloud (10) and veil (11) shells, so depth decides whether a shell covers an effect.
  */
 export const FX_DEPTH_ORDER = 9
+
+/** Render order of the late depth twins: after the cloud and veil shells, which write no depth themselves. */
+export const FX_DEPTH_LATE_ORDER = 12
+
+/**
+ * Opacity from which the late twin writes depth for the aerial-perspective pass. A hot fireball rim is bright at
+ * low opacity; left at the ground depth behind it, the strip below the horizon gets the grazing far-ground haze
+ * and turns into terrain colour.
+ */
+export const FX_DEPTH_ALPHA = 0.1
+
+/** Opacity from which the early twin hides the shells: a lower cut shows its edge as a hard veil step in a soft rim. */
+export const FX_DEPTH_SHELL_ALPHA = 0.5
+
+/**
+ * Adds both depth twins of an effect as children of its mesh: the early one decides whether the shells cover the
+ * effect, the late one gives the aerial-perspective pass the effect's depth down to its faint rim.
+ */
+export function addDepthTwins(mesh: Mesh, m: ShaderMaterial, name: string): Mesh<BufferGeometry, ShaderMaterial>[] {
+  const twins = [
+    [FX_DEPTH_SHELL_ALPHA, FX_DEPTH_ORDER, `${name}-depth`],
+    [FX_DEPTH_ALPHA, FX_DEPTH_LATE_ORDER, `${name}-depth-late`],
+  ] as const
+  return twins.map(([cut, order, n]) => {
+    const d = new Mesh(mesh.geometry, depthTwin(m, cut))
+    d.name = n
+    d.frustumCulled = false
+    d.renderOrder = order
+    mesh.add(d)
+    return d
+  })
+}
 
 /** Dust trail tube (TrailTube in trail.ts); uCamLocal and uTime are set by the owner every update. */
 export function trailMaterial(shared: SharedUniforms, albedoHigh: readonly number[], albedoLow: readonly number[]): ShaderMaterial {
@@ -738,8 +787,11 @@ void main() {
     a = 1.0 - pow(1.0 - clamp(uAlpha * dens, 0.0, 0.97), 1.0 / max(facing, 0.2));
     lam = abs(dot(n, vSunV)) * 0.65 + 0.35;
   }
+  // Ray-carrying curtains: the foot frays like the top, so seen from above the inner edge is no clean circle.
+  float foot = vUV.y + 0.05 - 0.25 * (fine - 0.3) - 0.15 * (lobe - 0.5);
+  a *= mix(1.0, smoothstep(0.0, 0.15, foot), uRayAmp);
   #ifdef FX_DEPTH
-  if (a < 0.5) discard;
+  if (a < FX_DEPTH_ALPHA) discard;
   gl_FragColor = vec4(0.0);
   return;
   #endif
@@ -1028,9 +1080,23 @@ vec2 boxHit(vec3 ro, vec3 rd, vec3 c, vec3 h) {
   return vec2(max(max(tmin.x, tmin.y), tmin.z), min(min(tmax.x, tmax.y), tmax.z));
 }
 
+// Ray distance to the curved ground z = groundZ(xy), the nearer root of a quadratic in t (-1: none ahead).
+float groundHit(vec3 ro, vec3 rd) {
+  float a = dot(rd.xy, rd.xy) / (2.0 * EARTH_R);
+  float b = rd.z + dot(ro.xy, rd.xy) / EARTH_R;
+  float c = ro.z - groundZ(ro.xy);
+  float disc = b * b - 4.0 * a * c;
+  if (c <= 0.0 || disc < 0.0) return -1.0;
+  float q = -b + sqrt(disc);
+  return q > 0.0 ? 2.0 * c / q : -1.0;
+}
+
 float ph0;
 float ph1;
 float ph2;
+// Ray distances at which the transmittance first drops below one half and below the depth cut (-1: never).
+float tHalf = -1.0;
+float tCut = -1.0;
 
 // Front-to-back march over [t0, t1]; dt is per interval, so a thin stem gets as many samples as the ball.
 void march(vec3 ro, vec3 rd, float t0, float t1, inout vec3 col, inout float T) {
@@ -1058,6 +1124,10 @@ void march(vec3 ro, vec3 rd, float t0, float t1, inout vec3 col, inout float T) 
       col += T * a * (emit + scat);
       #endif
       T *= 1.0 - a;
+      #ifdef FX_DEPTH
+      if (tHalf < 0.0 && T < 0.5) tHalf = t;
+      if (tCut < 0.0 && T < 1.0 - FX_DEPTH_ALPHA) tCut = t;
+      #endif
       if (T < 0.01) return;
     }
     t += dt;
@@ -1072,7 +1142,8 @@ void main() {
   vec2 h = boxHit(ro, rd, uBoxCenter, uBoxHalf);
   float tMin = max(h.x, 0.0);
   float tMax = h.y;
-  if (rd.z < 0.0) tMax = min(tMax, (groundZ(uBoxHalf.xy) - ro.z) / rd.z);
+  float tGround = groundHit(ro, rd);
+  if (tGround > 0.0) tMax = min(tMax, tGround);
   if (tMax <= tMin) discard;
   // The box holds both the ball and the stem; marching all of it undersamples a narrow stem (hatched bands).
   float sag = groundZ(1.3 * uBall.yy);
@@ -1108,7 +1179,17 @@ void main() {
   }
   float alpha = 1.0 - T;
   #ifdef FX_DEPTH
-  if (alpha < 0.5) discard;
+  if (alpha < FX_DEPTH_ALPHA || tCut < 0.0) discard;
+  // Depth of the cloud, not of the box face (a wide layer's box can reach almost to the camera). It slides to the
+  // ground behind as alpha falls to the cut, so the aerial perspective does not step at the mask edge; the slide
+  // runs in 1 / t, so a faint rim keeps about the cloud's depth instead of the far ground's haze.
+  // View w grows linearly along the camera ray: scale the face's w by t / tFace.
+  #if defined(USE_LOGARITHMIC_DEPTH_BUFFER)
+  float tBack = tGround > 0.0 ? tGround : h.y;
+  float tFront = max(tHalf > 0.0 ? tHalf : tCut, 1.0);
+  float tDepth = 1.0 / mix(1.0 / tBack, 1.0 / tFront, smoothstep(FX_DEPTH_ALPHA, max(0.5, FX_DEPTH_ALPHA + 0.1), alpha));
+  if (vIsPerspective != 0.0) gl_FragDepth = log2(1.0 + (vFragDepth - 1.0) * tDepth / length(vLocal - ro)) * logDepthBufFC * 0.5;
+  #endif
   gl_FragColor = vec4(0.0);
   #else
   if (alpha < 0.002) discard;

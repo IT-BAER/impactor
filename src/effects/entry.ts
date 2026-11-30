@@ -257,7 +257,7 @@ export function createEntry(env: PartEnv): Part {
         }
       }
       dustNodes.capEnds()
-      dust.update(dustNodes)
+      dust.update(dustNodes, [f.camLocal.x, f.camLocal.y, f.camLocal.z])
       ;(dustU.uCamLocal!.value as Vector3).copy(f.camLocal)
       dustU.uTime!.value = t
       glow.end()

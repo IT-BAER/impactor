@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { ImpactResult } from '../contracts'
+import type { ImpactResult, SharedState } from '../contracts'
+import { physics } from '../physics'
+import { decodeShared } from '../ui/codec'
 import { fixtureResult } from '../ui/fixtures'
 import { buildSchedule, EARTH_RADIUS_M, plumeState } from '../effects/schedule'
 import { approachShot, type FramingView, framingRangeM, framingView, postBurstShot, simulationWindowS } from './director'
@@ -163,8 +165,46 @@ describe('postBurstShot', () => {
     expect(inShot(shot.rangeM, shot.view, 1.3 * end.radiusH, end.centerZ, CLEAR)).toBe(true)
   })
 
-  it('has no second shot for ground impacts', () => {
+  it('has no second shot for a ground impact whose cloud stays narrower than the launch frame', () => {
     expect(postBurstShot(fixtureResult)).toBeNull()
+  })
+})
+
+describe('ground plume shot', () => {
+  const scenario = (q: string) => (decodeShared(q) as SharedState).scenario
+  // O: 1 km stony at 20 km/s into 4 km of ocean; B: the same body on land.
+  const O = physics.computeImpact(scenario('v=1&d=1000&rho=3000&u=20000&a=45&az=0&lat=36&lon=-20&w=4000&rk=s&e=1782043200000'))
+  const B = physics.computeImpact(scenario('v=1&d=1000&rho=3000&u=20000&a=45&az=90&lat=38.5&lon=-100&w=0&rk=s&e=1780311600000'))
+  /** Camera outside the 1.3-radius box of the cloud (src/effects/volume.ts). */
+  const outside = (range: number, v: FramingView, c: { centerZ: number; radiusH: number; radiusV: number }) => {
+    const p = (-v.pitchDeg * Math.PI) / 180
+    const d = range * Math.cos(p)
+    const z = v.targetHeightM + range * Math.sin(p)
+    return (d / (1.3 * c.radiusH)) ** 2 + ((z - c.centerZ) / (1.3 * c.radiusV)) ** 2 > 1
+  }
+  const fits = (range: number, v: FramingView, c: { centerZ: number; radiusH: number; radiusV: number }, w = 1, h = 1) =>
+    inShot(range, v, 1.3 * c.radiusH, c.centerZ, w) && inShot(range, v, 0, c.centerZ + 1.3 * c.radiusV, 1, h)
+
+  it.each([['O', O], ['B', B]] as const)('%s: launch frame holds the growing dome until the move, the move frame holds it from outside after', (_, r) => {
+    const shot = postBurstShot(r)!
+    expect(shot).not.toBeNull()
+    const p = buildSchedule(r, () => null).plume!
+    const launchR = framingRangeM(r)
+    const launchV = framingView(r)!
+    expect(shot.rangeM).toBeGreaterThan(launchR)
+    expect(shot.view.headingDeg).toBe(launchV.headingDeg)
+    // The fireball is seen from the launch frame first.
+    expect(shot.atS).toBeGreaterThan(1)
+    for (let t = 0; t <= shot.atS + shot.durationS / 2; t += 0.5) {
+      expect(outside(launchR, launchV, plumeState(p, t))).toBe(true)
+      expect(fits(launchR, launchV, plumeState(p, t))).toBe(true)
+    }
+    for (let t = shot.atS; t <= p.liftS + 2 * p.riseS; t += 2) {
+      expect(outside(shot.rangeM, shot.view, plumeState(p, t))).toBe(true)
+    }
+    for (let t = shot.atS; t <= p.stabS; t += 2) {
+      expect(fits(shot.rangeM, shot.view, plumeState(p, t), CLEAR, CLEAR_V)).toBe(true)
+    }
   })
 })
 

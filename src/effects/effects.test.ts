@@ -612,6 +612,23 @@ describe('dust trail tube', () => {
     }
   })
 
+  it('segments are ordered back to front for the camera, so premultiplied blending composites them correctly', () => {
+    const b = nodes(12, (i) => 300 + 40 * i, 2, 0.03)
+    const mid = (seg: Float32Array, k: number, c: V): number =>
+      Math.hypot(0.5 * (at(seg, k, 0) + at(seg, k, 4)) - c[0], 0.5 * (at(seg, k, 1) + at(seg, k, 5)) - c[1], 0.5 * (at(seg, k, 2) + at(seg, k, 6)) - c[2])
+    for (const cam of [[-20_000, 0, 30_000], [40_000, 3_000, 33_000], [6_000, -50_000, 30_000]] as V[]) {
+      const ref = new Float32Array(12 * TRAIL_SEG_STRIDE)
+      trailSegments(b, ref)
+      const seg = new Float32Array(12 * TRAIL_SEG_STRIDE)
+      const n = trailSegments(b, seg, cam)
+      expect(n).toBe(11)
+      for (let k = 1; k < n; k++) expect(mid(seg, k, cam)).toBeLessThanOrEqual(mid(seg, k - 1, cam))
+      // Same segments, only reordered: each one appears once with all its fields.
+      const key = (s: Float32Array, k: number) => s.subarray(k * TRAIL_SEG_STRIDE, (k + 1) * TRAIL_SEG_STRIDE).join(',')
+      expect(Array.from({ length: n }, (_, k) => key(seg, k)).sort()).toEqual(Array.from({ length: n }, (_, k) => key(ref, k)).sort())
+    }
+  })
+
   it('a straight tube shows the same column at every point along it, joints included', () => {
     const r = 750
     const tau = 1.5

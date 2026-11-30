@@ -1,5 +1,5 @@
 import type { EntrySample, ImpactResult } from '../contracts'
-import { buildSchedule, EARTH_RADIUS_M, plumeState, sampleProfile } from '../effects/schedule'
+import { buildSchedule, EARTH_RADIUS_M, plumeState, sampleProfile, steamState } from '../effects/schedule'
 
 const ENTRY_TOP_M = 100e3
 const MIN_RANGE_M = 15e3
@@ -66,6 +66,11 @@ function airburstFrame(result: ImpactResult, pitchDeg: number, frame: Frame, lea
   }
   zHi *= FRAME_MARGIN
   xHi *= FRAME_MARGIN
+  return { rangeM: Math.max(bandRange(zHi, xHi, pitchDeg, frame), 4 * burst), zHi }
+}
+
+/** Range that holds the height band [-0.05 zHi, zHi] above the target and the lateral half width xHi in the clear part. */
+function bandRange(zHi: number, xHi: number, pitchDeg: number, frame: Frame): number {
   // Ground a little above the bottom edge.
   const zLo = -0.05 * zHi
   const p = -pitchDeg * DEG
@@ -75,8 +80,79 @@ function airburstFrame(result: ImpactResult, pitchDeg: number, frame: Frame, lea
   // On the target vertical the frame spans R cos p (up + down); the lateral half width at the target is R tan h.
   const rangeV = (zHi - zLo) / (Math.cos(p) * (up + down))
   const rangeL = xHi / (Math.tan(HALF_FOV_V) * frame.aspect * frame.clearHalfWidth)
-  const rangeM = Math.max(rangeV, rangeL, 4 * burst)
-  return { rangeM, zHi }
+  return Math.max(rangeV, rangeL)
+}
+
+/** Whether a point `lateralM` across the view at `heightM` above the target lies between the side panels of a shot. */
+function laterallyClear(rangeM: number, v: FramingView, lateralM: number, heightM: number, frame: Frame): boolean {
+  const p = -v.pitchDeg * DEG
+  const dz = heightM - (v.targetHeightM + rangeM * Math.sin(p))
+  const depth = rangeM * Math.cos(p) * Math.cos(p) - dz * Math.sin(p)
+  return depth > 0 && Math.abs(lateralM / depth) <= Math.tan(HALF_FOV_V) * frame.aspect * frame.clearHalfWidth
+}
+
+/**
+ * Ground impact whose cloud (or steam column) would grow wider than the launch frame or over the camera: an eased move
+ * out, started before that, to a frame holding the cloud at the end of its rise from outside. Null otherwise.
+ */
+function groundCloudShot(result: ImpactResult, frame: Frame): Shot | null {
+  if (result.regime !== 'ground') return null
+  const s = buildSchedule(result, () => null)
+  const plume = s.plume
+  if (!plume) return null
+  const water = s.water
+  // Height and half width of the cloud boxes, which reach 1.3 radii (src/effects/volume.ts).
+  const box = (tS: number) => {
+    const c = plumeState(plume, tS)
+    let xHi = 1.3 * c.radiusH
+    let zHi = c.centerZ + 1.3 * c.radiusV
+    let wideZ = c.centerZ
+    const over = (x: number, z: number) => (x / (1.3 * c.radiusH)) ** 2 + ((z - c.centerZ) / (1.3 * c.radiusV)) ** 2 <= 1
+    if (water && tS >= water.steamStartS) {
+      const w = steamState(water, tS)
+      if (1.3 * w.radiusH > xHi) {
+        xHi = 1.3 * w.radiusH
+        wideZ = w.centerZ
+      }
+      zHi = Math.max(zHi, w.centerZ + 1.3 * w.radiusV)
+    }
+    return { xHi, zHi, wideZ, over }
+  }
+  const end = box(plume.stabS)
+  if (water) {
+    const w = steamState(water, water.steamStartS + water.steamRiseS)
+    end.xHi = Math.max(end.xHi, 1.3 * w.radiusH)
+    end.zHi = Math.max(end.zHi, w.centerZ + 1.3 * w.radiusV)
+  }
+  const zHi = end.zHi * FRAME_MARGIN
+  const xHi = end.xHi * FRAME_MARGIN
+  const first = bandRange(zHi, xHi, sidePitchDeg(0), frame)
+  const pitchDeg = sidePitchDeg(first)
+  const rangeM = clamp(Math.max(first, bandRange(zHi, xHi, pitchDeg, frame)), MIN_RANGE_M, MAX_RANGE_M)
+  const launchRange = framingRangeM(result, frame)
+  const launchView = framingView(result, frame)
+  if (!launchView || rangeM <= launchRange) return null
+  // First time the growing cloud spills under the side panels or reaches the launch camera.
+  const pL = -launchView.pitchDeg * DEG
+  const camX = launchRange * Math.cos(pL)
+  const camZ = launchView.targetHeightM + launchRange * Math.sin(pL)
+  const steps = 400
+  let crossS: number | null = null
+  for (let i = 0; i <= steps; i++) {
+    const t = (i / steps) * plume.stabS
+    const b = box(t)
+    if (!laterallyClear(launchRange, launchView, b.xHi, b.wideZ, frame) || b.over(camX, camZ)) {
+      crossS = t
+      break
+    }
+  }
+  if (crossS === null) return null
+  return {
+    atS: Math.max(0, crossS - POST_BURST_MOVE_S / 2),
+    durationS: POST_BURST_MOVE_S,
+    rangeM,
+    view: { headingDeg: launchView.headingDeg, pitchDeg, targetHeightM: centredTarget(-0.05 * zHi, zHi, rangeM, -pitchDeg * DEG, frame) },
+  }
 }
 
 /** Look-at height that centres the height band [zLo, zHi] above the target in a frame of range R and pitch p (rad, down). */
@@ -194,11 +270,11 @@ export interface Shot {
 
 /**
  * Second shot of an airburst: once the head is gone, an eased move in to the cloud frame (ground below the burst,
- * cloud top and width at the end of its rise). Ground impacts keep the launch frame.
+ * cloud top and width at the end of its rise). A ground impact moves out only when its cloud outgrows the launch frame.
  */
 export function postBurstShot(result: ImpactResult, frame: Frame = DEFAULT_FRAME): Shot | null {
   checkFrame(frame)
-  if (!isAirburst(result)) return null
+  if (!isAirburst(result)) return groundCloudShot(result, frame)
   const rangeM = clamp(airburstFrame(result, sidePitchDeg(0), frame, false).rangeM, MIN_RANGE_M, MAX_RANGE_M)
   const pitchDeg = sidePitchDeg(rangeM)
   const { zHi } = airburstFrame(result, pitchDeg, frame, false)
