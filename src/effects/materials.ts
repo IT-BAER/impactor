@@ -274,6 +274,7 @@ void main() {
   float T = iLand.z;
   if (tau <= 0.0 || uAlpha <= 0.0) { ${CULL} }
   vec3 p;
+  vec3 axis = vec3(0.0);
   float size = iLaunch.w;
   float a = uAlpha;
   if (tau < T) {
@@ -282,6 +283,15 @@ void main() {
     p.z = 0.5 * uG * T * tau - 0.5 * uG * tau * tau;
     size *= 0.6 + 0.6 * f;
     a *= smoothstep(0.0, 0.05 * T + 0.05, tau);
+    // A clump strings out along its path (launch speeds spread by about 5 %, capped at four widths) and
+    // thins as it does: the same mass over a longer sprite.
+    vec3 v = vec3((iLand.xy - iLaunch.xy) / T, 0.5 * uG * T - uG * tau);
+    float speed = length(v);
+    if (speed > 0.0) {
+      float halfL = min(size + 0.05 * speed * tau, 4.0 * size);
+      axis = v / speed * halfL;
+      a *= size / halfL;
+    }
   } else {
     float age = tau - T;
     p.xy = iLand.xy;
@@ -293,7 +303,7 @@ void main() {
   p.z += groundZ(p.xy);
   vColor = vec4(uAlbedo * (0.75 + 0.5 * fract(iLand.w * 7.31)), a);
   vSeed = iLand.w;
-  gl_Position = billboard(p, vec3(0.0), size);
+  gl_Position = billboard(p, axis, size);
   #include <logdepthbuf_vertex>
 }
 `
@@ -617,12 +627,12 @@ void main() {
  * whatever lies behind (near the limb the far ground, so the effect fades into the haze). It shares the uniforms
  * of the colour material; addDepthTwins draws it in the two passes an effect needs.
  */
-export function depthTwin(m: ShaderMaterial, cut: number): ShaderMaterial {
+export function depthTwin(m: ShaderMaterial, cut: number, aerial = false): ShaderMaterial {
   const d = new ShaderMaterial({
     vertexShader: m.vertexShader,
     fragmentShader: m.fragmentShader,
     uniforms: m.uniforms,
-    defines: { ...m.defines, FX_DEPTH: 1, FX_DEPTH_ALPHA: cut.toFixed(3) },
+    defines: { ...m.defines, FX_DEPTH: 1, FX_DEPTH_ALPHA: cut.toFixed(3), ...(aerial ? { FX_DEPTH_AERIAL: FX_DEPTH_SHELL_ALPHA.toFixed(3) } : {}) },
     side: m.side,
   })
   d.colorWrite = false
@@ -660,7 +670,7 @@ export function addDepthTwins(mesh: Mesh, m: ShaderMaterial, name: string): Mesh
     [FX_DEPTH_ALPHA, FX_DEPTH_LATE_ORDER, `${name}-depth-late`],
   ] as const
   return twins.map(([cut, order, n]) => {
-    const d = new Mesh(mesh.geometry, depthTwin(m, cut))
+    const d = new Mesh(mesh.geometry, depthTwin(m, cut, order === FX_DEPTH_LATE_ORDER))
     d.name = n
     d.frustumCulled = false
     d.renderOrder = order
@@ -1066,6 +1076,13 @@ uniform vec3 uHotCore;
 uniform vec3 uHotEdge;
 uniform float uHotness;
 uniform float uGlowScale;
+#ifdef FX_DEPTH_AERIAL
+// Only a glowing rim needs its own depth at low opacity. A cold cloud scatters light much like the ground seen
+// through it; at the cloud's depth that ground loses the haze of the low air and the rim reads dark.
+#define FX_DEPTH_CUT mix(FX_DEPTH_AERIAL, FX_DEPTH_ALPHA, clamp(uHotness * uGlowScale, 0.0, 1.0))
+#else
+#define FX_DEPTH_CUT FX_DEPTH_ALPHA
+#endif
 uniform vec3 uAlbedo;
 uniform float uPhase;
 uniform float uTorus;
@@ -1240,7 +1257,7 @@ void main() {
   }
   float alpha = 1.0 - T;
   #ifdef FX_DEPTH
-  if (alpha < FX_DEPTH_ALPHA || tCut < 0.0) discard;
+  if (alpha < FX_DEPTH_CUT || tCut < 0.0) discard;
   // Depth of the cloud, not of the box face (a wide layer's box can reach almost to the camera). It slides to the
   // ground behind as alpha falls to the cut, so the aerial perspective does not step at the mask edge; the slide
   // runs in 1 / t, so a faint rim keeps about the cloud's depth instead of the far ground's haze.
@@ -1248,7 +1265,7 @@ void main() {
   #if defined(USE_LOGARITHMIC_DEPTH_BUFFER)
   float tBack = tGround > 0.0 ? tGround : h.y;
   float tFront = max(tHalf > 0.0 ? tHalf : tCut, 1.0);
-  float tDepth = 1.0 / mix(1.0 / tBack, 1.0 / tFront, smoothstep(FX_DEPTH_ALPHA, max(0.5, FX_DEPTH_ALPHA + 0.1), alpha));
+  float tDepth = 1.0 / mix(1.0 / tBack, 1.0 / tFront, smoothstep(FX_DEPTH_CUT, max(0.5, FX_DEPTH_CUT + 0.1), alpha));
   if (vIsPerspective != 0.0) gl_FragDepth = log2(1.0 + (vFragDepth - 1.0) * tDepth / length(vLocal - ro)) * logDepthBufFC * 0.5;
   #endif
   gl_FragColor = vec4(0.0);

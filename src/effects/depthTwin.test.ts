@@ -53,7 +53,8 @@ describe('depth twins', () => {
         expect(t.material.colorWrite, name).toBe(false)
         const cuts = depthBlocks(t.material.fragmentShader).filter((b) => b.includes('discard'))
         expect(cuts.length, name).toBeGreaterThan(0)
-        for (const b of cuts) expect(b, name).toMatch(/< FX_DEPTH_ALPHA\b/)
+        // The volume's late twin cuts at FX_DEPTH_CUT, which is FX_DEPTH_ALPHA while the cloud glows (plumeEdge.test.ts).
+        for (const b of cuts) expect(b, name).toMatch(/< FX_DEPTH_(ALPHA|CUT)\b/)
       }
     }
   })

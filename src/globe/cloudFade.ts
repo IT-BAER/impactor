@@ -1,8 +1,11 @@
-/** Takram volumetric clouds do not support views from space; they hand over to the cloud shell. */
-export const VOLUMETRIC_FADE_START_M = 30_000
-export const VOLUMETRIC_FADE_END_M = 80_000
-export const VOLUMETRIC_ON_BELOW_M = 80_000
-export const VOLUMETRIC_OFF_ABOVE_M = 90_000
+/**
+ * Takram volumetric clouds do not support views from space; they hand over to the cloud shell.
+ * From about 40 km their thin edges turn into pixel grain, so the shell carries the clouds from 45 km.
+ */
+export const VOLUMETRIC_FADE_START_M = 25_000
+export const VOLUMETRIC_FADE_END_M = 45_000
+export const VOLUMETRIC_ON_BELOW_M = 45_000
+export const VOLUMETRIC_OFF_ABOVE_M = 50_000
 const SHELL_ONLY_START_M = 15_000
 const SHELL_ONLY_END_M = 60_000
 

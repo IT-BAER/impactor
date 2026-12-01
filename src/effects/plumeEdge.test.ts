@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { depthTwin, FX_DEPTH_ALPHA, type SharedUniforms, volumeMaterial } from './materials'
+import { depthTwin, FX_DEPTH_ALPHA, FX_DEPTH_SHELL_ALPHA, type SharedUniforms, volumeMaterial } from './materials'
 
 function shared(): SharedUniforms {
   const u = () => ({ value: null })
@@ -32,7 +32,16 @@ describe('plume volume depth twin', () => {
   it('slides the written depth to the ground hit as the opacity falls to the mask threshold', () => {
     const d = depthTwin(volumeMaterial(shared(), 36, 2, 3), FX_DEPTH_ALPHA)
     const branch = depthBranch(d.fragmentShader)
-    expect(branch).toMatch(/mix\(1\.0 \/ tBack, 1\.0 \/ tFront, smoothstep\(FX_DEPTH_ALPHA, max\(0\.5, FX_DEPTH_ALPHA \+ 0\.1\), alpha\)\)/)
+    expect(branch).toMatch(/mix\(1\.0 \/ tBack, 1\.0 \/ tFront, smoothstep\(FX_DEPTH_CUT, max\(0\.5, FX_DEPTH_CUT \+ 0\.1\), alpha\)\)/)
     expect(d.fragmentShader).toMatch(/float groundHit\(vec3 ro, vec3 rd\)/)
+  })
+
+  // At cut 0.1 a cold dust layer seen from orbit gave the ground under its faint rim the layer's depth: that ground
+  // lost the haze of the low air and the rim showed as a dark lip with streaks (B-land1k T+300).
+  it('cuts the late twin of a cold cloud at the shell opacity, of a glowing one at the faint rim', () => {
+    const late = depthTwin(volumeMaterial(shared(), 36, 2, 3), FX_DEPTH_ALPHA, true)
+    expect(late.defines.FX_DEPTH_AERIAL).toBe(FX_DEPTH_SHELL_ALPHA.toFixed(3))
+    expect(late.fragmentShader).toMatch(/#define FX_DEPTH_CUT mix\(FX_DEPTH_AERIAL, FX_DEPTH_ALPHA, clamp\(uHotness \* uGlowScale, 0\.0, 1\.0\)\)/)
+    expect(depthTwin(volumeMaterial(shared(), 36, 2, 3), FX_DEPTH_SHELL_ALPHA).defines.FX_DEPTH_AERIAL).toBeUndefined()
   })
 })

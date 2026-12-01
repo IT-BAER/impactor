@@ -507,7 +507,9 @@ void main() {
     float n = fbm(pl / R * 2.5 + tint.z);
     if (tint.y > R) {
       float ej = (1.0 - smoothstep(R, tint.y * (0.8 + 0.4 * n), r)) * smoothstep(R * 0.85, R * 1.05, r);
-      float rays = 0.6 + 0.4 * valueNoise(vec2(atan(pl.y, pl.x) * 9.0 + tint.z, 0.0));
+      // Noise along a circle of radius 9 (about 57 cells per turn); the angle from atan would jump at -pi.
+      vec2 dir = pl / max(r, 1e-3);
+      float rays = 0.6 + 0.4 * valueNoise(dir * 9.0 + tint.z);
       albedo = mix(albedo, vec3(0.30, 0.27, 0.24), ej * rays * 0.8);
     }
     if (tint.x > 0.0) {
