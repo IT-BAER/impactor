@@ -10,6 +10,7 @@ import { createPopulationService } from '../data/population'
 import { createImpactAudio, type ImpactAudio } from '../audio'
 import { createImpactVisual } from '../effects'
 import { createGlobe } from '../globe'
+import { bootDone, bootStep, nextPaint, waitForGlobe } from './boot'
 import { physics } from '../physics'
 import { strengthFromDensity } from '../physics/entry'
 import { trajectory } from '../trajectory'
@@ -128,7 +129,10 @@ export async function startGame(app: HTMLElement): Promise<void> {
   let glowShown = 0
   let zonesOn = true
 
+  bootStep('Preparing the globe and the atmosphere')
+  await nextPaint()
   const globe = await createGlobe(globeHost, { quality, epochMs })
+  bootStep('Loading terrain')
   globeHost.addEventListener('globe-error', (e) => showStatus(`Renderer: ${(e as CustomEvent<string>).detail}`))
 
   const fetchFile = httpFetchFile(`${import.meta.env.BASE_URL}data/`)
@@ -757,4 +761,5 @@ export async function startGame(app: HTMLElement): Promise<void> {
     targetLine.textContent = 'No target'
     targetSub.textContent = 'Click the globe to choose where it hits.'
   }
+  void waitForGlobe(() => globe.stats()).then(bootDone)
 }

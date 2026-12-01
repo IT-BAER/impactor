@@ -5,8 +5,38 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="Impactor: throw anything at a photorealistic Earth and see the physically correct impact." />
     <title>Impactor</title>
+    <style>
+      html, body { margin: 0; background: #07090d; }
+      #boot {
+        position: fixed; inset: 0; z-index: 1000;
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+        background: #07090d; color: #dfe6ef;
+        font: 14px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        transition: opacity 400ms ease-out;
+      }
+      #boot.boot-done { opacity: 0; pointer-events: none; }
+      #boot p { margin: 0; }
+      .boot-ring {
+        width: 34px; height: 34px; box-sizing: border-box; border-radius: 50%;
+        border: 2px solid rgba(180, 200, 225, 0.14); border-top-color: #7f9cc0;
+        /* A transform animation runs on the compositor, so it keeps turning while the main thread compiles shaders. */
+        animation: boot-spin 900ms linear infinite; will-change: transform;
+      }
+      .boot-title { font-size: 12px; letter-spacing: 0.18em; text-transform: uppercase; color: #7f9cc0; }
+      .boot-step { color: #98a4b4; min-height: 1.4em; }
+      #boot.boot-failed .boot-ring { animation: none; border-top-color: #c9a6a6; }
+      #boot.boot-failed .boot-step { color: #c9a6a6; max-width: 36em; text-align: center; }
+      @keyframes boot-spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { .boot-ring { animation: none; } }
+    </style>
   </head>
   <body>
+    <div id="boot" role="status" aria-live="polite">
+      <div class="boot-ring" aria-hidden="true"></div>
+      <p class="boot-title">Impactor</p>
+      <p class="boot-step" id="boot-step">Loading</p>
+      <noscript><p class="boot-step">Impactor needs JavaScript.</p></noscript>
+    </div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
