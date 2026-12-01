@@ -15,20 +15,12 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-  pages:
+  pages-build:
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    concurrency:
-      group: pages
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -42,5 +34,19 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: dist
+  # A separate job: deploy-pages right after the upload in the same job can miss the artifact (actions/deploy-pages#451).
+  pages:
+    needs: pages-build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v5
