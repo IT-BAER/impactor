@@ -47,8 +47,11 @@ void main() {
 // Coverage climatology plus synoptic weather, evaluated per cube-map texel. Output channels:
 // r = low/mid cloud optical depth, g = cirrus optical depth (both 1 - exp(-tau / scale)),
 // b = cloud-top height factor, a = lumpiness of the runtime detail (0 smooth deck, 1 convective).
+// Loop bounds add uZero (always 0): with constant bounds the D3D11 compiler behind ANGLE unrolled every
+// loop at every call site and took 17.7 s to compile this shader (2.2 s with uZero, same pixels).
 const fragmentShader = /* glsl */ `
 uniform float uDecl;
+uniform int uZero;
 varying vec3 vDir;
 ${cloudNoiseGlsl}
 
@@ -56,8 +59,7 @@ float fbmG(vec3 p, int octaves, float gain) {
   float sum = 0.0;
   float amp = 0.5;
   float norm = 0.0;
-  for (int i = 0; i < 8; ++i) {
-    if (i >= octaves) break;
+  for (int i = 0; i < octaves + uZero; ++i) {
     sum += amp * gnoise(p);
     norm += amp;
     p = p * 2.03 + vec3(1.7, 9.2, 3.1);
@@ -108,7 +110,7 @@ vec2 worley(vec3 p) {
   vec3 f = p - i;
   float d1 = 8.0;
   float d2 = 8.0;
-  for (int z = -1; z <= 1; ++z)
+  for (int z = -1; z <= 1 + uZero; ++z)
   for (int y = -1; y <= 1; ++y)
   for (int x = -1; x <= 1; ++x) {
     vec3 o = vec3(x, y, z);
@@ -180,7 +182,7 @@ void main() {
   vec3 pn = d;
   float shield = 0.0;
   float tcCore = 0.0;
-  for (int i = 0; i < 16; ++i) {
+  for (int i = 0; i < 16 + uZero; ++i) {
     bool south = i >= 7;
     float j = south ? float(i - 7) : float(i);
     float count = south ? 9.0 : 7.0;
@@ -302,7 +304,7 @@ export class CloudMapBaker {
     name: 'GlobeCloudBake',
     vertexShader,
     fragmentShader,
-    uniforms: { uDecl: new Uniform(0) },
+    uniforms: { uDecl: new Uniform(0), uZero: new Uniform(0) },
     side: BackSide,
     depthTest: false,
     depthWrite: false,
@@ -310,6 +312,7 @@ export class CloudMapBaker {
   })
   private readonly sphere = new Mesh(new SphereGeometry(1, 32, 16), this.material)
   private step = -1
+  private compile: 'none' | 'pending' | 'done' = 'none'
 
   constructor() {
     this.sphere.frustumCulled = false
@@ -329,13 +332,22 @@ export class CloudMapBaker {
     this.step = 0
   }
 
-  /** Renders the next strip; returns true when the step completed the whole map. */
+  /** Renders the next strip; returns true when the step completed the whole map. Waits for an async compile first. */
   advance(renderer: WebGLRenderer): boolean {
     if (this.step < 0) return false
     const cam = this.camera
     if (cam.coordinateSystem !== renderer.coordinateSystem) {
       cam.coordinateSystem = renderer.coordinateSystem
       cam.updateCoordinateSystem()
+    }
+    if (this.compile !== 'done') {
+      if (this.compile === 'none') {
+        this.compile = 'pending'
+        // On failure the first render compiles synchronously, as before.
+        const done = () => void (this.compile = 'done')
+        renderer.compileAsync(this.scene, cam.children[0] as Camera).then(done, done)
+      }
+      return false
     }
     const face = Math.floor(this.step / BAKE_STRIPS)
     const strip = this.step % BAKE_STRIPS

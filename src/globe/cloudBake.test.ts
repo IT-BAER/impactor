@@ -1,6 +1,51 @@
-import { Vector3 } from 'three'
-import { describe, expect, it } from 'vitest'
-import { needsRebake, REBAKE_DECLINATION_DEG, sunDeclinationDeg } from './cloudBake'
+import { type ShaderMaterial, Vector3, type WebGLRenderer } from 'three'
+import { describe, expect, it, vi } from 'vitest'
+import { CloudMapBaker, needsRebake, REBAKE_DECLINATION_DEG, sunDeclinationDeg } from './cloudBake'
+
+function fakeRenderer() {
+  let resolve = () => {}
+  const compiled = new Promise<void>((r) => (resolve = r))
+  const r = {
+    coordinateSystem: 2000,
+    autoClear: true,
+    xr: { enabled: false },
+    compileAsync: vi.fn(() => compiled),
+    render: vi.fn(),
+    setRenderTarget: vi.fn(),
+    getRenderTarget: () => null,
+    getActiveCubeFace: () => 0,
+    getActiveMipmapLevel: () => 0,
+  }
+  return { r, renderer: r as unknown as WebGLRenderer, finishCompile: () => resolve() }
+}
+
+// Measured on ANGLE/D3D11: with constant loop bounds the bake shader took 17.7 s to compile and froze the page.
+describe('CloudMapBaker shader compile', () => {
+  it('keeps every loop bound behind a zero uniform so the compiler cannot unroll it', () => {
+    const m = (new CloudMapBaker() as unknown as { material: ShaderMaterial }).material
+    expect(m.uniforms.uZero!.value).toBe(0)
+    expect(m.fragmentShader).toMatch(/for \(int i = 0; i < octaves \+ uZero; \+\+i\)/)
+    expect(m.fragmentShader).toMatch(/for \(int i = 0; i < 16 \+ uZero; \+\+i\)/)
+    expect(m.fragmentShader).toMatch(/for \(int z = -1; z <= 1 \+ uZero; \+\+z\)/)
+    expect(m.fragmentShader).not.toMatch(/i < 8;/)
+  })
+
+  it('compiles asynchronously and renders no strip before the program is ready', async () => {
+    const { r, renderer, finishCompile } = fakeRenderer()
+    const baker = new CloudMapBaker()
+    baker.start(10)
+    expect(baker.advance(renderer)).toBe(false)
+    expect(baker.advance(renderer)).toBe(false)
+    expect(r.compileAsync).toHaveBeenCalledTimes(1)
+    expect(r.render).not.toHaveBeenCalled()
+    finishCompile()
+    await Promise.resolve()
+    await Promise.resolve()
+    baker.advance(renderer)
+    expect(r.render).toHaveBeenCalledTimes(1)
+    expect(baker.baking).toBe(true)
+  })
+})
 
 describe('sunDeclinationDeg', () => {
   it('reads the declination from the ECEF z component', () => {
