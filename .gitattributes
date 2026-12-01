@@ -5,3 +5,4 @@
 *.bin binary
 *.glb binary
 *.tif binary
+*.exr binary

@@ -34,6 +34,7 @@ import {
 import {
   AerialPerspectiveEffect,
   PrecomputedTexturesGenerator,
+  PrecomputedTexturesLoader,
   SkyLightProbe,
   SkyMaterial,
   StarsGeometry,
@@ -208,9 +209,18 @@ export class AtmosphereRig {
     this.composer.addPass(new RenderPass(scene, camera))
   }
 
-  /** Generates the scattering LUTs on the GPU (no download) and loads the star catalogue. */
+  /**
+   * Loads the scattering LUTs that takram ships for the default parameters (generating them blocked the page
+   * for about 4 s); generates them on the GPU if the download fails. Then loads the star catalogue.
+   */
   async init(): Promise<void> {
-    const textures = await this.generator.update()
+    let textures: PrecomputedTextures
+    try {
+      textures = await new PrecomputedTexturesLoader({ format: 'exr' }).setType(this.renderer).loadAsync(`${ASSETS}atmosphere/`)
+    } catch (e) {
+      this.onError(`atmosphere tables: ${(e as Error).message ?? String(e)}; computing them instead`)
+      textures = await this.generator.update()
+    }
     this.textures = textures
     Object.assign(this.sky.material, textures)
     Object.assign(this.aerial, textures)
