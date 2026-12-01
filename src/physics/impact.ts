@@ -5,7 +5,7 @@ import { entryProfile } from './entry'
 import { energyComparisons, globalEffects, planetScaleComparisons, vaporAtmosphere } from './global'
 import { buildModel, energyMt, type Model } from './model'
 import { q, src } from './quantity'
-import { J_PER_MT } from './constants'
+import { J_PER_MT, R_EARTH_PAPER_M } from './constants'
 import { IGNITION_THRESHOLD_ID, THERMAL_THRESHOLDS, thresholdRadius } from './thermal'
 import { rimWaveMaxAmplitude } from './water'
 
@@ -47,6 +47,8 @@ function warningsOf(m: Model): string[] {
   if (m.volumeRatio >= 0.1) w.push('The crater volume is over a tenth of the Earth volume: the Earth is strongly disturbed (Collins et al. 2005, Table 5).')
   if (m.regime === 'airburst' || m.regime === 'burnup') w.push('Thermal radiation of airbursts is not modelled by Collins et al. (2005); no fireball or thermal values are given.')
   if (energyMt(m.energyJ) > 1e4) w.push('Air blast is overestimated by a factor of 2-5 above about 10,000 Mt (finite atmosphere).')
+  if (m.fireball && m.fireball.radiusM > R_EARTH_PAPER_M)
+    w.push('The fireball radius (Collins et al. 2005, Eq. 32) exceeds the Earth radius: the equation is extrapolated far beyond its derivation and the hot plume envelops the planet. Fireball and thermal values are rough upper bounds.')
   if (m.crater) {
     if (s.entry.angleDeg <= 15) w.push('Melt volume is overestimated by about 2x at entry angles of 15 degrees or less.')
     if (rho <= 1000) w.push('For ice impactors the melt volume is about 10x larger than given.')

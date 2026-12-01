@@ -50,6 +50,17 @@ describe('regimes', () => {
     expect(r.planetScale?.length).toBeGreaterThanOrEqual(3)
     expect(r.global.energyClass).toBe('planet remelt')
   })
+  // Eq. 32 has no stated limit; a 500 km rock at 20 km/s still forms a crater (D_tc 1411 km) but its fireball
+  // radius (about 6800 km) exceeds the Earth's radius.
+  it('warns when the fireball radius exceeds the Earth radius, and not below', () => {
+    const big = run(sc(500_000, 3000, 20_000, 45, 0, 'crystalline'))
+    expect(big.regime).toBe('ground')
+    expect(big.fireball!.radiusM.value).toBeGreaterThan(6_371_000)
+    expect(big.validity.warnings.filter((w) => w.includes('Earth radius'))).toHaveLength(1)
+    const mid = run(sc(100_000, 3000, 20_000, 45, 0, 'crystalline'))
+    expect(mid.fireball!.radiusM.value).toBeLessThan(6_371_000)
+    expect(mid.validity.warnings.some((w) => w.includes('Earth radius'))).toBe(false)
+  })
   it('rejects invalid input', () => {
     expect(() => run(sc(-1, 3000, 17_000))).toThrow(RangeError)
     expect(() => run(sc(10, 3000, 17_000, 0))).toThrow(RangeError)
