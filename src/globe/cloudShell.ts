@@ -1,11 +1,25 @@
-import { Mesh, NormalBlending, ShaderMaterial, SphereGeometry, Uniform, type CubeTexture } from 'three'
+import { Mesh, NormalBlending, ShaderMaterial, SphereGeometry, Uniform, Vector3, Vector4, type CubeTexture } from 'three'
+import type { ImpactScar } from '../contracts'
 import { CIRRUS_TAU_SCALE, CloudMapBaker, LOW_TAU_SCALE, needsRebake, sunDeclinationDeg } from './cloudBake'
 import { createDetailNoiseTexture, DETAIL_PERIOD } from './cloudDetail'
-import { WGS84_A, WGS84_B } from './ellipsoid'
-import { bodyShadowGlsl, brunetonDefines, brunetonHeader, glowLightGlsl, resolveBruneton, veilGlsl, type SharedTileUniforms } from './tileMaterial'
+import { DEG, geodeticToEcef, WGS84_A, WGS84_B } from './ellipsoid'
+import { MAX_SCARS, RIM_FALLOFF_LIMIT } from './scar'
+import { bodyShadowGlsl, brunetonDefines, brunetonHeader, glowLightGlsl, resolveBruneton, scarGlsl, veilGlsl, type SharedTileUniforms } from './tileMaterial'
 
 /** Height of the cloud shell above the ellipsoid. */
 export const CLOUD_SHELL_HEIGHT_M = 2500
+
+/**
+ * Scar uplift (m) over which the shell clouds fade out. The shell is depth-tested against the terrain: ground that
+ * a crater rim lifts through it hides it along a hard height contour, so the clouds must be gone below that contour.
+ */
+export const SCAR_CLOUD_FADE_M = [600, 1600] as const
+
+/** Share of the shell clouds kept over ground lifted by h metres (CPU copy of the GLSL scarCloudCover). */
+export function scarCloudCover(h: number): number {
+  const t = Math.min(1, Math.max(0, (h - SCAR_CLOUD_FADE_M[0]) / (SCAR_CLOUD_FADE_M[1] - SCAR_CLOUD_FADE_M[0])))
+  return 1 - t * t * (3 - 2 * t)
+}
 
 const vertexShader = /* glsl */ `
 #include <common>
@@ -33,7 +47,12 @@ uniform vec3 uGlowPos;
 uniform vec4 uGlowFire;
 ${veilGlsl}
 ${bodyShadowGlsl}
+${scarGlsl}
 varying vec3 vWorld;
+
+float scarCloudCover(float h) {
+  return 1.0 - smoothstep(${SCAR_CLOUD_FADE_M[0].toFixed(1)}, ${SCAR_CLOUD_FADE_M[1].toFixed(1)}, h);
+}
 
 float hgPhase(float cosTheta, float g) {
   float g2 = g * g;
@@ -47,6 +66,15 @@ void main() {
   float tauL = -${LOW_TAU_SCALE.toFixed(1)} * log(max(1.0 - map.r, 1e-3));
   float tauC = -${CIRRUS_TAU_SCALE.toFixed(1)} * log(max(1.0 - map.g, 1e-3));
   if (tauL + tauC < 0.02) discard;
+  // Uplift of crater rims, measured like the terrain does it (along the scar's up axis).
+  float scarCover = 1.0;
+  for (int i = 0; i < MAX_SCARS; ++i) {
+    if (i >= uScarCount) break;
+    vec3 d = vWorld - uScarPos[i];
+    vec3 hd = d - uScarUp[i] * dot(d, uScarUp[i]);
+    scarCover *= scarCloudCover(scarProfile(length(hd), uScarShape[i]).x);
+  }
+  if (scarCover <= 0.0) discard;
 
   // Runtime detail below the map resolution; each octave fades out before it would alias.
   float footKm = length(fwidth(vWorld)) * 1e-3;
@@ -124,8 +152,8 @@ void main() {
 
   vec3 color = colC + (1.0 - alphaC) * colL;
   float alpha = alphaC + (1.0 - alphaC) * alphaL;
-  if (alpha * uOpacity < 0.002) discard;
-  gl_FragColor = vec4(color, alpha) * uOpacity;
+  if (alpha * uOpacity * scarCover < 0.002) discard;
+  gl_FragColor = vec4(color, alpha) * (uOpacity * scarCover);
 }
 `)
 
@@ -142,8 +170,13 @@ export function createCloudShell(shared: SharedTileUniforms): Mesh<SphereGeometr
       uTime: new Uniform(0),
       uCloudMap: new Uniform<CubeTexture | null>(null),
       uDetail: new Uniform(createDetailNoiseTexture()),
+      uScarCount: new Uniform(0),
+      uScarPos: new Uniform(Array.from({ length: MAX_SCARS }, () => new Vector3())),
+      uScarUp: new Uniform(Array.from({ length: MAX_SCARS }, () => new Vector3(0, 0, 1))),
+      uScarShape: new Uniform(Array.from({ length: MAX_SCARS }, () => new Vector4())),
+      uScarTint: new Uniform(Array.from({ length: MAX_SCARS }, () => new Vector4())),
     },
-    defines: brunetonDefines(),
+    defines: { ...brunetonDefines(), MAX_SCARS, RIM_LIMIT: RIM_FALLOFF_LIMIT.toFixed(1) },
     transparent: true,
     premultipliedAlpha: true,
     depthWrite: false,
@@ -173,4 +206,19 @@ export function createCloudShell(shared: SharedTileUniforms): Mesh<SphereGeometr
     if (baker.baking && baker.advance(renderer)) material.uniforms.uCloudMap!.value = baker.texture
   }
   return mesh
+}
+
+/** Gives the shell the newest scars (ground zero on the ellipsoid, ECEF) so it clears over their raised rims. */
+export function setCloudShellScars(mesh: Mesh<SphereGeometry, ShaderMaterial>, scars: readonly ImpactScar[]): void {
+  const u = mesh.material.uniforms
+  const list = scars.slice(-MAX_SCARS)
+  list.forEach((s, i) => {
+    const lat = s.point.latDeg * DEG
+    const lon = s.point.lonDeg * DEG
+    const p = geodeticToEcef(lat, lon, 0)
+    u.uScarPos!.value[i].set(p.x, p.y, p.z)
+    u.uScarUp!.value[i].set(Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat))
+    u.uScarShape!.value[i].set(s.craterDiameterM / 2, s.craterDepthM, s.rimHeightM, 0)
+  })
+  u.uScarCount!.value = list.length
 }

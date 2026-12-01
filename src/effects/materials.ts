@@ -745,6 +745,8 @@ uniform float uPhase;
 uniform float uRays[SHEET_RAYS];
 uniform float uRayAmp;
 uniform vec3 uEmit;
+uniform float uH;
+uniform float uVeilSide;
 ${SURFACE_VARYINGS}
 void main() {
   #include <logdepthbuf_fragment>
@@ -790,6 +792,19 @@ void main() {
   // Ray-carrying curtains: the foot frays like the top, so seen from above the inner edge is no clean circle.
   float foot = vUV.y + 0.05 - 0.25 * (fine - 0.3) - 0.15 * (lobe - 0.5);
   a *= mix(1.0, smoothstep(0.0, 0.15, foot), uRayAmp);
+  #ifdef SHEET_VEIL_SPLIT
+  // The veil shell is a thin layer at VEIL_LAYER: the part of the curtain on the camera's side of it draws after
+  // the shells (2), the rest before them (1), handing over across a band instead of along a depth contour.
+  float nearSide = smoothstep(0.0, SHEET_VEIL_BAND, uVeilSide * (vUV.y * uH - VEIL_LAYER));
+  #if SHEET_VEIL_SPLIT == 1
+  a *= 1.0 - nearSide;
+  #elif SHEET_VEIL_SPLIT == 2
+  a *= nearSide;
+  #else
+  // Early depth twin: hides the cloud shell behind the far part only.
+  if (nearSide > 0.0) discard;
+  #endif
+  #endif
   #ifdef FX_DEPTH
   if (a < FX_DEPTH_ALPHA) discard;
   gl_FragColor = vec4(0.0);
@@ -806,15 +821,61 @@ void main() {
 /** Ray azimuths a curtain sheet can carry (uRays, fractions of a turn; uRayAmp 0 = none). */
 export const SHEET_RAYS = 12
 
+/** Height of the globe's veil shell (VEIL_HEIGHT_M in globe/veilShell.ts). */
+export const VEIL_LAYER_M = 15_000
+/** Height band over which a sheet hands over from under the veil shell to over it. */
+export const SHEET_VEIL_BAND_M = 30_000
+
+/** +1 when the camera (ENU of the effect, metres) is above the veil shell, -1 below it (uVeilSide). */
+export function sheetVeilSide(camLocal: Vector3): number {
+  const R = Number(EARTH_R)
+  const alt = Math.hypot(camLocal.x, camLocal.y, camLocal.z + R) - R
+  return alt > VEIL_LAYER_M ? 1 : -1
+}
+
+/** Render order of the part of a sheet on the camera's side of the veil: after the veil shell (11). */
+export const FX_SHEET_OVER_ORDER = 11.5
+
+/**
+ * Passes of a sheet that rises through the veil shell, as children of its mesh. The colour material keeps the part
+ * behind the veil (the shells cover it), a copy after the shells draws the part on the camera's side; the early
+ * twin hides the cloud shell behind the far part only, and the late twin gives the aerial perspective the depth.
+ * With the plain early twin the veil was cut along the curtain's veil-height contour from opacity one half.
+ */
+export function addSheetVeilPasses(mesh: Mesh, m: ShaderMaterial, name: string): Mesh<BufferGeometry, ShaderMaterial>[] {
+  const early = depthTwin(m, FX_DEPTH_SHELL_ALPHA)
+  early.defines = { ...early.defines, SHEET_VEIL_SPLIT: 3 }
+  const late = depthTwin(m, FX_DEPTH_ALPHA)
+  const over = m.clone()
+  over.uniforms = m.uniforms
+  over.defines = { ...m.defines, SHEET_VEIL_SPLIT: 2 }
+  m.defines = { ...m.defines, SHEET_VEIL_SPLIT: 1 }
+  m.needsUpdate = true
+  const parts = [
+    [early, FX_DEPTH_ORDER, `${name}-depth`],
+    [over, FX_SHEET_OVER_ORDER, `${name}-over`],
+    [late, FX_DEPTH_LATE_ORDER, `${name}-depth-late`],
+  ] as const
+  return parts.map(([mat, order, n]) => {
+    const d = new Mesh(mesh.geometry, mat)
+    d.name = n
+    d.frustumCulled = false
+    d.renderOrder = order
+    mesh.add(d)
+    return d
+  })
+}
+
 export function sheetMaterial(shared: SharedUniforms, albedo: Vector3, jag: number, streak: number): ShaderMaterial {
   const m = new ShaderMaterial({
     vertexShader: SHEET_VERT,
     fragmentShader: SHEET_FRAG,
     side: DoubleSide,
-    defines: { SHEET_RAYS },
+    defines: { SHEET_RAYS, VEIL_LAYER: VEIL_LAYER_M.toFixed(1), SHEET_VEIL_BAND: SHEET_VEIL_BAND_M.toFixed(1) },
     uniforms: {
       uRays: { value: new Array<number>(SHEET_RAYS).fill(0) },
       uRayAmp: { value: 0 },
+      uVeilSide: { value: 1 },
       uSunLocal: shared.uSunLocal,
       uSunColor: shared.uSunColor,
       uSkyColor: shared.uSkyColor,

@@ -11,7 +11,7 @@ import type { GeoPoint, GlobeApi, ImpactScar, OceanOverlay, QualityPreset } from
 import { AtmosphereRig, type AtmosphereQuality } from './atmosphere'
 import { cloudFades } from './cloudFade'
 import type { ExposureReadout } from './exposure'
-import { createCloudShell } from './cloudShell'
+import { createCloudShell, setCloudShellScars } from './cloudShell'
 import { createVeilShell } from './veilShell'
 import { GlobeControls, setLookAt } from './controls'
 import { DEG, ecefToGeodetic, enuBasis, geodeticToEcef } from './ellipsoid'
@@ -252,11 +252,13 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
       scars.push({ id, scar })
       if (scars.length > MAX_SCARS) scars = scars.slice(-MAX_SCARS)
       tiles.setScars(scars.map((s) => s.scar))
+      setCloudShellScars(cloudShell, scars.map((s) => s.scar))
       return id
     },
     clearScars() {
       scars = []
       tiles.setScars([])
+      setCloudShellScars(cloudShell, [])
     },
     setImpactGlow(glow) {
       shared.uGlowOn.value = glow ? 1 : 0

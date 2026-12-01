@@ -1,5 +1,5 @@
 import { Group, Mesh, Vector3 } from 'three'
-import { addDepthTwins, ballisticMaterial, SHEET_RAYS, sheetMaterial } from './materials'
+import { addSheetVeilPasses, ballisticMaterial, SHEET_RAYS, sheetMaterial, sheetVeilSide } from './materials'
 import { blackbodyRadiance } from './blackbody'
 import { vaporEmissivity } from './ground'
 import type { Frame, Part, PartEnv } from './part'
@@ -60,7 +60,7 @@ export function createEjecta(env: PartEnv): Part | null {
   // The curtain carries the same rays as the particles.
   cMat.uniforms.uRays!.value = rays.map((a) => a / (Math.PI * 2))
   cMat.uniforms.uRayAmp!.value = 1
-  const curtainDepths = addDepthTwins(curtain, cMat, 'ejecta-curtain')
+  const curtainPasses = addSheetVeilPasses(curtain, cMat, 'ejecta-curtain')
   group.add(curtain, particles)
   // In a giant impact the ejecta fly inside the rock-vapour atmosphere and glow at its temperature.
   const vapor = env.result.vapor
@@ -83,6 +83,7 @@ export function createEjecta(env: PartEnv): Part | null {
       u.uAlpha!.value = cs.alpha
       u.uTau!.value = cs.tau
       u.uPhase!.value = (0.05 * Math.max(0, f.tS)) / e.excavationS
+      u.uVeilSide!.value = sheetVeilSide(f.camLocal)
       curtain.visible = cs.alpha > 0.003
     },
     dispose(): void {
@@ -90,7 +91,7 @@ export function createEjecta(env: PartEnv): Part | null {
       pMat.dispose()
       curtain.geometry.dispose()
       cMat.dispose()
-      for (const d of curtainDepths) d.material.dispose()
+      for (const d of curtainPasses) d.material.dispose()
     },
   }
 }

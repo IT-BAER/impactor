@@ -237,7 +237,8 @@ function perTileUniforms() {
 }
 export type TileUniforms = SharedTileUniforms & ReturnType<typeof perTileUniforms>
 
-const scarGlsl = /* glsl */ `
+/** Scar uniforms and profile; needs the defines MAX_SCARS and RIM_LIMIT. */
+export const scarGlsl = /* glsl */ `
 uniform int uScarCount;
 uniform vec3 uScarPos[MAX_SCARS];
 uniform vec3 uScarUp[MAX_SCARS];
