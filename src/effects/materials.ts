@@ -811,8 +811,9 @@ void main() {
   #elif SHEET_VEIL_SPLIT == 2
   a *= nearSide;
   #else
-  // Early depth twin: hides the cloud shell behind the far part only.
-  if (nearSide > 0.0) discard;
+  // Early depth twin: hides the cloud shell behind the far part only. It stops short of the veil layer: ending at
+  // it, the twin met the veil shell within the depth precision and hid the veil in dashes along the curtain.
+  if (uVeilSide * (vUV.y * uH - VEIL_LAYER) > -SHEET_TWIN_MARGIN) discard;
   #endif
   #endif
   #ifdef FX_DEPTH
@@ -835,6 +836,8 @@ export const SHEET_RAYS = 12
 export const VEIL_LAYER_M = 15_000
 /** Height band over which a sheet hands over from under the veil shell to over it. */
 export const SHEET_VEIL_BAND_M = 30_000
+/** Distance on the far side of the veil layer at which a sheet's early depth twin ends. */
+export const SHEET_TWIN_MARGIN_M = 5_000
 
 /** +1 when the camera (ENU of the effect, metres) is above the veil shell, -1 below it (uVeilSide). */
 export function sheetVeilSide(camLocal: Vector3): number {
@@ -854,7 +857,7 @@ export const FX_SHEET_OVER_ORDER = 11.5
  */
 export function addSheetVeilPasses(mesh: Mesh, m: ShaderMaterial, name: string): Mesh<BufferGeometry, ShaderMaterial>[] {
   const early = depthTwin(m, FX_DEPTH_SHELL_ALPHA)
-  early.defines = { ...early.defines, SHEET_VEIL_SPLIT: 3 }
+  early.defines = { ...early.defines, SHEET_VEIL_SPLIT: 3, SHEET_TWIN_MARGIN: SHEET_TWIN_MARGIN_M.toFixed(1) }
   const late = depthTwin(m, FX_DEPTH_ALPHA)
   const over = m.clone()
   over.uniforms = m.uniforms

@@ -9,6 +9,8 @@ import {
   FX_DEPTH_SHELL_ALPHA,
   type SharedUniforms,
   sheetMaterial,
+  SHEET_TWIN_MARGIN_M,
+  SHEET_VEIL_BAND_M,
   sheetVeilSide,
   VEIL_LAYER_M,
 } from './materials'
@@ -51,6 +53,17 @@ describe('ejecta curtain through the veil shell', () => {
       undefined,
     ])
     expect(m.fragmentShader).toMatch(/smoothstep\(0\.0, SHEET_VEIL_BAND, uVeilSide \* \(vUV\.y \* uH - VEIL_LAYER\)\)/)
+  })
+
+  // The early twin ended exactly at the veil height; where it met the veil shell within the depth precision it hid
+  // the veil in dashes along the curtain (H-100km, T+600). Measured: 3 km short left 1 dash pixel of 29, 10 km none.
+  it('stops the early twin short of the veil layer on the far side', () => {
+    expect(SHEET_TWIN_MARGIN_M).toBeGreaterThanOrEqual(3_000)
+    expect(SHEET_TWIN_MARGIN_M).toBeLessThan(SHEET_VEIL_BAND_M)
+    const m = sheetMaterial(shared(), new Vector3(0.5, 0.5, 0.5), 1, 1)
+    const [early] = addSheetVeilPasses(new Mesh(new BufferGeometry(), m), m, 'c')
+    expect(early!.material.defines.SHEET_TWIN_MARGIN).toBe(SHEET_TWIN_MARGIN_M.toFixed(1))
+    expect(m.fragmentShader).toMatch(/if \(uVeilSide \* \(vUV\.y \* uH - VEIL_LAYER\) > -SHEET_TWIN_MARGIN\) discard;/)
   })
 
   it('tells which side of the veil the camera is on', () => {
