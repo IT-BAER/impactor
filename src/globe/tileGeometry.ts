@@ -5,6 +5,8 @@ import type { GeoBounds } from './tiling'
 export const GRID = 32
 const V = GRID + 1
 const GRID_VERTS = V * V
+/** Index of the first skirt vertex; the tile shader tells skirt from surface by it. */
+export const TILE_GRID_VERTS = GRID_VERTS
 const SKIRT_VERTS = 4 * GRID
 const EXT = GRID + 3 // grid plus one ring for normals
 

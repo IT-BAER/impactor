@@ -23,6 +23,7 @@ import { common, definitions, runtime } from '@takram/three-atmosphere/shaders/b
 import { resolveIncludes } from '@takram/three-geospatial'
 import { MAX_FLOOD_OVERLAYS, oceanFilterGlsl } from './oceanFilter'
 import { MAX_SCARS, RIM_FALLOFF_LIMIT } from './scar'
+import { TILE_GRID_VERTS } from './tileGeometry'
 
 /** Uniform objects shared by every tile material (one instance, referenced by all). */
 export function createSharedTileUniforms(atmosphere = AtmosphereParameters.DEFAULT) {
@@ -265,12 +266,15 @@ vec2 scarProfile(float r, vec4 s) {
 `
 
 // With MSAA a pixel is shaded once; at the pixel centre outside a nearly edge-on skirt the extrapolated log depth
-// lands in front of the surface and wins the depth test (dashed lines along tile edges from orbit). Centroid
-// sampling keeps the depth inside the covered part of the triangle.
+// lands in front of the surface and wins the depth test (dashed lines along tile edges from orbit). Skirts take a
+// centroid-sampled depth. The surface keeps the pixel-centre depth: the atmosphere rebuilds positions from depth at
+// the pixel centre, and centroid depth on every triangle edge showed as a dot lattice at the limb and terminator.
 const logDepthVaryings = /* glsl */ `
 #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
-centroid varying float vFragDepth;
-centroid varying float vIsPerspective;
+varying float vFragDepth;
+varying float vIsPerspective;
+centroid varying float vFragDepthC;
+centroid varying float vSkirt;
 #endif
 `
 
@@ -308,6 +312,11 @@ void main() {
   vViewPos = mv.xyz;
   gl_Position = projectionMatrix * mv;
   #include <logdepthbuf_vertex>
+  #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+  vFragDepthC = 1.0 + gl_Position.w;
+  // Skirt vertices follow the grid vertices in the tile's vertex buffer.
+  vSkirt = gl_VertexID >= SKIRT_FIRST ? 1.0 : 0.0;
+  #endif
 }
 `
 
@@ -487,7 +496,9 @@ float ggxLobe(vec3 N, vec3 V, vec3 L, float rough, float NoV) {
 }
 
 void main() {
-  #include <logdepthbuf_fragment>
+  #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+  gl_FragDepth = vIsPerspective == 0.0 ? gl_FragCoord.z : log2(vSkirt > 0.0 ? vFragDepthC : vFragDepth) * logDepthBufFC * 0.5;
+  #endif
 
   vec3 eox = texture(uEox, vUv * uEoxST.xy + uEoxST.zw).rgb;
   if (uMorph < 1.0) {
@@ -735,6 +746,7 @@ export function createTileMaterial(shared: SharedTileUniforms): ShaderMaterial &
       MAX_SCARS: String(MAX_SCARS),
       MAX_FLOODS: String(MAX_FLOOD_OVERLAYS),
       RIM_LIMIT: RIM_FALLOFF_LIMIT.toFixed(1),
+      SKIRT_FIRST: String(TILE_GRID_VERTS),
     },
     toneMapped: false,
   })
