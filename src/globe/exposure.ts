@@ -27,7 +27,9 @@ void main() {
   gl_Position = vec4(position.xy, 1.0, 1.0);
 }`
 
-// The adapted store keeps the metered log2 arithmetic mean in alpha, offset so that 0 still means "not initialised".
+// The adapted store keeps the log2 arithmetic mean of the absolute-threshold meter in alpha, offset so that 0 still
+// means "not initialised". It sets the next frame's relative threshold; taken from the thresholded meter itself it fed
+// back, and a fireball that had filled the view kept dimmer ground out after it shrank (0.66 EV, 100 km body T+30).
 const ARITH_BIAS = 64
 
 // Per meter texel: r = w*log2(L), g = w, b = w*min(L, clamp); mipmaps average them to weighted means.
@@ -50,7 +52,7 @@ void main() {
   float wc = 1.0 - 0.7 * smoothstep(0.2, 1.2, c);
   // Space is also what lies far below the last metered mean: the faint glare around a glowing planet.
   float prevA = texture(uPrev, vec2(0.5)).a;
-  float space = prevA > 0.5 ? max(uSpaceLum, uRelSpace * exp2(prevA - ${ARITH_BIAS.toFixed(1)})) : uSpaceLum;
+  float space = prevA > 0.5 && uRelSpace > 0.0 ? max(uSpaceLum, uRelSpace * exp2(prevA - ${ARITH_BIAS.toFixed(1)})) : uSpaceLum;
   vec3 acc = vec3(0.0);
   for (int i = 0; i < 4; ++i) {
     vec2 o = vec2(i == 1 || i == 3 ? 1.0 : -1.0, i >= 2 ? 1.0 : -1.0) * uTap;
@@ -64,6 +66,7 @@ void main() {
 // r = adapted EV, g = metered log2 luminance, b = target EV, a = log2 arithmetic mean + ARITH_BIAS (0 = none yet).
 const adaptShader = /* glsl */ `
 uniform sampler2D uMeter;
+uniform sampler2D uMeterAbs;
 uniform sampler2D uPrev;
 uniform float uLod;
 uniform float uDt;
@@ -72,6 +75,11 @@ uniform float uRefLog2;
 uniform float uRefEv;
 uniform float uStrength;
 uniform float uTolerance;
+uniform float uUniformStrength;
+uniform float uUniformKnee;
+uniform float uUniformRejoin;
+uniform float uUniformSpread;
+uniform float uContrastSpread;
 uniform float uMinEv;
 uniform float uMaxEv;
 uniform float uTauBrighten;
@@ -94,7 +102,9 @@ void main() {
   float meter = mix(logAvg, logArith, uHighlight);
   float dev = meter - uRefLog2;
   float excess = dev > uTolerance ? dev - uTolerance : dev < -uTolerance ? dev + uTolerance : 0.0;
-  float target = clamp(uRefEv - uStrength * excess, uMinEv, uMaxEv);
+  float uniformScene = 1.0 - smoothstep(uUniformSpread, uContrastSpread, logArith - logAvg);
+  float relief = (uStrength - uUniformStrength) * clamp(excess, 0.0, uUniformKnee) * (1.0 - smoothstep(uUniformKnee, uUniformRejoin, excess));
+  float target = clamp(uRefEv - uStrength * excess + uniformScene * relief, uMinEv, uMaxEv);
   float ev = target;
   if (valid) {
     // Same as targetEv() / adaptEv() in exposureMath.ts.
@@ -103,7 +113,9 @@ void main() {
     float tau = d > 0.0 ? uTauBrighten : mix(uTauDarken, uTauFlash, smoothstep(uFlashEv * 0.5, uFlashEv, -d));
     ev = uDt > 0.0 ? cur + d * (1.0 - exp(-uDt / tau)) : cur;
   }
-  gl_FragColor = vec4(ev, meter, target, max(logArith + ${ARITH_BIAS.toFixed(1)}, 1.0));
+  vec4 ma = textureLod(uMeterAbs, vec2(0.5), uLod);
+  float logArithAbs = ma.g > 1e-5 ? log2(max(ma.b / ma.g, 1e-8)) : logArith;
+  gl_FragColor = vec4(ev, meter, target, max(logArithAbs + ${ARITH_BIAS.toFixed(1)}, 1.0));
 }`
 
 function target(w: number, h: number, mip: boolean): WebGLRenderTarget {
@@ -136,6 +148,8 @@ export class AutoExposurePass extends Pass {
   /** Share of the arithmetic (highlight-sensitive) mean in the meter; 0 = pure log average. */
   highlight = 0.35
   private readonly meterRT = target(METER_W, METER_H, true)
+  /** Same meter with the absolute space threshold only. */
+  private readonly meterAbsRT = target(METER_W, METER_H, true)
   private readonly adaptRT = [target(1, 1, false), target(1, 1, false)]
   private current = 0
   private readonly meterMaterial: ShaderMaterial
@@ -168,6 +182,7 @@ export class AutoExposurePass extends Pass {
       fragmentShader: adaptShader,
       uniforms: {
         uMeter: new Uniform<Texture>(this.meterRT.texture),
+        uMeterAbs: new Uniform<Texture>(this.meterAbsRT.texture),
         uPrev: new Uniform<Texture | null>(null),
         uLod: new Uniform(METER_LOD),
         uDt: new Uniform(0),
@@ -176,6 +191,11 @@ export class AutoExposurePass extends Pass {
         uRefEv: new Uniform(0),
         uStrength: new Uniform(1),
         uTolerance: new Uniform(0),
+        uUniformStrength: new Uniform(1),
+        uUniformKnee: new Uniform(0),
+        uUniformRejoin: new Uniform(1),
+        uUniformSpread: new Uniform(0),
+        uContrastSpread: new Uniform(1),
         uMinEv: new Uniform(0),
         uMaxEv: new Uniform(0),
         uTauBrighten: new Uniform(1),
@@ -195,6 +215,12 @@ export class AutoExposurePass extends Pass {
     this.meterMaterial.uniforms.inputBuffer!.value = inputBuffer.texture
     this.meterMaterial.uniforms.uPrev!.value = this.adaptRT[this.current]!.texture
     this.fullscreenMaterial = this.meterMaterial
+    const mu = this.meterMaterial.uniforms
+    const rel = mu.uRelSpace!.value as number
+    mu.uRelSpace!.value = 0
+    renderer.setRenderTarget(this.meterAbsRT)
+    renderer.render(this.scene, this.camera)
+    mu.uRelSpace!.value = rel
     renderer.setRenderTarget(this.meterRT)
     renderer.render(this.scene, this.camera)
 
@@ -207,6 +233,11 @@ export class AutoExposurePass extends Pass {
     u.uRefEv!.value = p.refEv
     u.uStrength!.value = p.strength
     u.uTolerance!.value = p.toleranceEv
+    u.uUniformStrength!.value = p.uniformStrength
+    u.uUniformKnee!.value = p.uniformKneeEv
+    u.uUniformRejoin!.value = p.uniformRejoinEv
+    u.uUniformSpread!.value = p.uniformSpreadEv
+    u.uContrastSpread!.value = p.contrastSpreadEv
     u.uMinEv!.value = p.minEv
     u.uMaxEv!.value = p.maxEv
     u.uTauBrighten!.value = p.tauBrighten
@@ -230,6 +261,7 @@ export class AutoExposurePass extends Pass {
 
   override dispose(): void {
     this.meterRT.dispose()
+    this.meterAbsRT.dispose()
     for (const t of this.adaptRT) t.dispose()
     this.meterMaterial.dispose()
     this.adaptMaterial.dispose()

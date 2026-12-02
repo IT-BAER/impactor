@@ -71,6 +71,7 @@ export class GlobeControls {
   private spinRate = 0
   private zoomPending = 0
   private zoomTarget: Vector3 | null = null
+  private zoomCursor = { x: 0, y: 0 }
   private pinchDist = 0
   private flight: Flight | null = null
 
@@ -190,14 +191,7 @@ export class GlobeControls {
     const cam = this.camera
     let q: Quaternion | null = null
     if (this.hasGrab) {
-      const { origin, dir } = screenRay(cam, this.canvas, cx, cy, v1, v2)
-      // Intersect the ray with the sphere through the grab point; else use its closest approach.
-      const b = origin.dot(dir)
-      const c = origin.lengthSq() - this.grabRadius * this.grabRadius
-      const disc = b * b - c
-      const t = disc >= 0 ? -b - Math.sqrt(disc) : -b
-      const p = v3.copy(origin).addScaledVector(dir, Math.max(t, 0)).normalize()
-      q = q1.setFromUnitVectors(p, this.grabDir)
+      q = this.grabRotation(cx, cy, this.grabRadius, this.grabDir)
     } else {
       // Off-globe drag: rotate by screen motion scaled to altitude.
       const alt = Math.max(1, ecefToGeodetic(cam.position.x, cam.position.y, cam.position.z).height)
@@ -215,6 +209,28 @@ export class GlobeControls {
       this.spinAxis.set(q.x, q.y, q.z).normalize().multiplyScalar(Math.sign(q.w) || 1)
       this.spinRate = MathUtils.lerp(this.spinRate, angle / dt, 0.6)
     }
+  }
+
+  /** Globe rotation that brings the point at `grabDir` (radius `radius`) under the screen position. */
+  private grabRotation(cx: number, cy: number, radius: number, grabDir: Vector3): Quaternion {
+    const { origin, dir } = screenRay(this.camera, this.canvas, cx, cy, v1, v2)
+    // Intersect the ray with the sphere through the grab point. On a miss take the horizon point in the plane
+    // of the ray and the centre: it equals the hit at grazing, so the grab point rides the horizon.
+    const b = origin.dot(dir)
+    const c = origin.lengthSq() - radius * radius
+    const disc = b * b - c
+    // From inside the sphere (the point is higher than the camera) the ray always leaves it on the far root.
+    const t = c < 0 ? -b + Math.sqrt(disc) : -b - Math.sqrt(disc)
+    if (disc >= 0 && t > 0) return q1.setFromUnitVectors(v3.copy(origin).addScaledVector(dir, t).normalize(), grabDir)
+    const d = origin.length()
+    const down = v3.copy(origin).divideScalar(-d)
+    const side = dir.addScaledVector(down, -dir.dot(down))
+    if (side.lengthSq() < 1e-12 || d <= radius) return q1.identity()
+    side.normalize()
+    const sinB = radius / d
+    const tangent = down.multiplyScalar(Math.sqrt(1 - sinB * sinB)).addScaledVector(side, sinB)
+    const p = origin.addScaledVector(tangent, Math.sqrt(c)).normalize()
+    return q1.setFromUnitVectors(p, grabDir)
   }
 
   private applyRotation(q: Quaternion): void {
@@ -258,20 +274,21 @@ export class GlobeControls {
 
   private queueZoom(logFactor: number, cx: number, cy: number): void {
     this.zoomTarget = this.pick(cx, cy)
+    this.zoomCursor = { x: cx, y: cy }
     this.zoomPending += logFactor
   }
 
-  /** Removes camera roll: keeps the forward vector, makes the right vector horizontal. */
+  /** Removes camera roll with the smallest turn: the right vector loses its vertical part, forward follows. */
   private levelHorizon(): void {
     const cam = this.camera
-    const up = v1.copy(cam.position).normalize()
+    // Up is the ellipsoid normal, as in setLookAt. Right is not built as forward x up: that has no
+    // stable direction when the camera looks straight down, and spun the view there.
+    const g = ecefToGeodetic(cam.position.x, cam.position.y, cam.position.z)
+    const up = v1.copy(enuBasis(g.lat, g.lon).up)
+    const right = v3.set(1, 0, 0).applyQuaternion(cam.quaternion)
+    right.addScaledVector(up, -right.dot(up)).normalize()
     const f = v2.set(0, 0, -1).applyQuaternion(cam.quaternion)
-    const right = v3.crossVectors(f, up)
-    if (right.lengthSq() < 1e-8) {
-      right.set(1, 0, 0).applyQuaternion(cam.quaternion)
-      right.addScaledVector(up, -right.dot(up))
-    }
-    right.normalize()
+    f.addScaledVector(right, -f.dot(right)).normalize()
     const camUp = new Vector3().crossVectors(right, f)
     const z = f.clone().negate()
     cam.quaternion.setFromRotationMatrix(m1.makeBasis(right, camUp, z))
@@ -309,17 +326,25 @@ export class GlobeControls {
 
   private applyZoom(logFactor: number): void {
     const cam = this.camera
-    const target = this.zoomTarget ?? new Vector3()
     const factor = Math.exp(logFactor)
     const g = ecefToGeodetic(cam.position.x, cam.position.y, cam.position.z)
-    const minH = this.heightAt(g.lat, g.lon) + MIN_ALTITUDE_ABOVE_TERRAIN
+    const ground = this.heightAt(g.lat, g.lon)
+    const minH = ground + MIN_ALTITUDE_ABOVE_TERRAIN
     if ((factor < 1 && g.height <= minH + 1) || (factor > 1 && g.height >= MAX_ALTITUDE - 1)) {
       this.zoomPending = 0
       return
     }
-    const next = target.clone().add(cam.position.clone().sub(target).multiplyScalar(factor))
-    cam.position.copy(next)
-    this.levelHorizon()
+    // Move along the vertical, then turn the globe so the point under the cursor stays there. A sideways
+    // move tilts the local vertical, and levelling that near a straight-down view spins the image.
+    const h = MathUtils.clamp(ground + (g.height - ground) * factor, minH, MAX_ALTITUDE)
+    const p = geodeticToEcef(g.lat, g.lon, h)
+    cam.position.set(p.x, p.y, p.z)
+    cam.updateMatrixWorld()
+    const target = this.zoomTarget
+    if (target) {
+      const q = this.grabRotation(this.zoomCursor.x, this.zoomCursor.y, target.length(), target.clone().normalize())
+      this.applyRotation(q)
+    }
   }
 
   private currentLookAt(): LookAt {

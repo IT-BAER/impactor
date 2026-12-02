@@ -264,9 +264,19 @@ vec2 scarProfile(float r, vec4 s) {
 }
 `
 
+// With MSAA a pixel is shaded once; at the pixel centre outside a nearly edge-on skirt the extrapolated log depth
+// lands in front of the surface and wins the depth test (dashed lines along tile edges from orbit). Centroid
+// sampling keeps the depth inside the covered part of the triangle.
+const logDepthVaryings = /* glsl */ `
+#ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+centroid varying float vFragDepth;
+centroid varying float vIsPerspective;
+#endif
+`
+
 const vertexShader = /* glsl */ `
 #include <common>
-#include <logdepthbuf_pars_vertex>
+${logDepthVaryings}
 attribute float terrainHeight;
 attribute vec3 morphDelta;
 uniform float uMorph;
@@ -353,7 +363,10 @@ vec3 oceanMaxRamp(float t) {
 const fragmentShader = resolveBruneton(
   /* glsl */ `
 #include <common>
-#include <logdepthbuf_pars_fragment>
+#ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+uniform float logDepthBufFC;
+#endif
+${logDepthVaryings}
 ${brunetonHeader}
 ${oceanGlsl}
 

@@ -25,6 +25,35 @@ describe('targetEv', () => {
     expect(targetEv(p.refLog2 - p.toleranceEv - 1, { ...p, maxEv: 99 })).toBeCloseTo(p.refEv + p.strength)
   })
 
+  it('darkens a uniform bright scene (cloud deck, desert) only by uniformStrength x the excess below the knee', () => {
+    const e = 2
+    expect(targetEv(p.refLog2 + p.toleranceEv + e, p, 0.1)).toBeCloseTo(p.refEv - p.uniformStrength * e)
+  })
+
+  it('keeps the full strength for a high-contrast scene of the same brightness (fireball in view)', () => {
+    const e = 2
+    expect(targetEv(p.refLog2 + p.toleranceEv + e, p, 3)).toBeCloseTo(p.refEv - p.strength * e)
+    expect(targetEv(p.refLog2 + p.toleranceEv + e, p)).toBeCloseTo(p.refEv - p.strength * e)
+  })
+
+  it('blends between both by the spread and returns to the full strength above the rejoin level', () => {
+    const at = (s: number) => targetEv(p.refLog2 + p.toleranceEv + 2, p, s)
+    const mid = at((p.uniformSpreadEv + p.contrastSpreadEv) / 2)
+    expect(mid).toBeLessThan(at(0))
+    expect(mid).toBeGreaterThan(at(9))
+    const e = p.uniformRejoinEv + 0.5
+    expect(targetEv(p.refLog2 + p.toleranceEv + e, p, 0)).toBeCloseTo(p.refEv - p.strength * e)
+  })
+
+  it('never brightens a uniform scene as it gets brighter', () => {
+    let last = Infinity
+    for (let e = 0; e < 9; e += 0.05) {
+      const t = targetEv(p.refLog2 + p.toleranceEv + e, p, 0)
+      expect(t).toBeLessThanOrEqual(last + 1e-9)
+      last = t
+    }
+  })
+
   it('clamps to the EV range', () => {
     expect(targetEv(-40, p)).toBe(p.maxEv)
     expect(targetEv(40, p)).toBe(p.minEv)

@@ -1,4 +1,4 @@
-import { Mesh, NormalBlending, ShaderMaterial, SphereGeometry, Uniform, Vector3, Vector4, type CubeTexture } from 'three'
+import { Mesh, NormalBlending, ShaderMaterial, SphereGeometry, Uniform, Vector3, Vector4, type CubeTexture, type WebGLRenderer } from 'three'
 import type { ImpactScar } from '../contracts'
 import { CIRRUS_TAU_SCALE, CloudMapBaker, LOW_TAU_SCALE, needsRebake, sunDeclinationDeg } from './cloudBake'
 import { createDetailNoiseTexture, DETAIL_PERIOD } from './cloudDetail'
@@ -107,9 +107,10 @@ void main() {
   vec3 r1 = cross(dpdy, up);
   vec3 r2 = cross(up, dpdx);
   float det = dot(dpdx, r1);
-  vec3 grad = abs(det) > 1e-12 ? (dFdx(topKm) * r1 + dFdy(topKm) * r2) / det : vec3(0.0);
-  float gLen = length(grad);
-  if (gLen > 2.0) grad *= 2.0 / gLen;
+  // 15 % of the true slope, softly limited near 19 deg: at full slope the sky-lit back faces read as dark
+  // blue pits, and the derivatives of the bilinear map and trilinear detail show their texel grid as streaks.
+  vec3 grad = abs(det) > 1e-12 ? (dFdx(topKm) * r1 + dFdy(topKm) * r2) / det * 0.15 : vec3(0.0);
+  grad *= 0.35 / max(0.35, length(grad));
   vec3 N = normalize(up - grad);
 
   vec3 posKm = (vWorld + altitudeCorrection) * METER_TO_LENGTH_UNIT;
@@ -158,7 +159,9 @@ void main() {
 `)
 
 /** Global cloud layer for orbital views: one transparent ellipsoid over a baked procedural cloud map. */
-export function createCloudShell(shared: SharedTileUniforms): Mesh<SphereGeometry, ShaderMaterial> {
+export function createCloudShell(
+  shared: SharedTileUniforms,
+): Mesh<SphereGeometry, ShaderMaterial> & { bakeStep(renderer: WebGLRenderer): void } {
   const baker = new CloudMapBaker()
   const material = new ShaderMaterial({
     name: 'GlobeCloudShell',
@@ -195,8 +198,8 @@ export function createCloudShell(shared: SharedTileUniforms): Mesh<SphereGeometr
   mesh.frustumCulled = false
   mesh.name = 'cloudShell'
   let bakedDeclination: number | null = null
-  // Baked lazily while visible, so ground-level sessions never pay for it.
-  mesh.onBeforeRender = (renderer) => {
+  // Baked lazily while the shell is visible, or through bakeStep while the volumetric clouds use the map.
+  const bakeStep = (renderer: WebGLRenderer) => {
     const declination = sunDeclinationDeg(shared.sunDirection.value)
     if (!baker.baking && needsRebake(bakedDeclination, declination)) {
       baker.start(declination)
@@ -205,7 +208,8 @@ export function createCloudShell(shared: SharedTileUniforms): Mesh<SphereGeometr
     // The first map appears once complete; a seasonal rebake updates the live map strip by strip.
     if (baker.baking && baker.advance(renderer)) material.uniforms.uCloudMap!.value = baker.texture
   }
-  return mesh
+  mesh.onBeforeRender = bakeStep
+  return Object.assign(mesh, { bakeStep })
 }
 
 /** Gives the shell the newest scars (ground zero on the ellipsoid, ECEF) so it clears over their raised rims. */

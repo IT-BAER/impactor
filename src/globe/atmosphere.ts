@@ -23,10 +23,15 @@ import {
   Points,
   RedFormat,
   RepeatWrapping,
+  ShaderChunk,
   TextureLoader,
+  Uniform,
   UnsignedByteType,
   Vector3,
+  type CubeTexture,
+  type IUniform,
   type PerspectiveCamera,
+  type ShaderMaterial,
   type Scene,
   type WebGLProgramParametersWithUniforms,
   type WebGLRenderer,
@@ -55,6 +60,22 @@ import type { ExposureParams } from './exposureMath'
 import { veilGlsl, type SharedTileUniforms } from './tileMaterial'
 
 const ASSETS = `${import.meta.env.BASE_URL}globe/`
+
+// Triangular dither of +-1 step of the 8-bit output from interleaved gradient noise (Jimenez 2014). three's
+// default (+-0.5 step, sine hash) leaves the 8-bit steps of the sun glint on the ocean visible as rings.
+// The second sample swaps x and y: a shifted copy of the same linear pattern would give a near-constant difference.
+// The final composer pass is the only material with dithering on.
+ShaderChunk.dithering_pars_fragment = /* glsl */ `
+#ifdef DITHERING
+float ditherIgn(highp vec2 p) {
+  highp float f = fract(dot(p, vec2(0.06711056, 0.00583715)));
+  return fract(52.9829189 * f);
+}
+vec3 dithering(vec3 color) {
+  return color + (ditherIgn(gl_FragCoord.xy) - ditherIgn(gl_FragCoord.yx + vec2(13.0, 7.0))) / 255.0;
+}
+#endif
+`
 
 /** White-noise stand-in for the STBN texture (the original asset is not redistributable here). */
 function createNoise3D(): Data3DTexture {
@@ -140,9 +161,52 @@ ${b}`,
   for (const k of ['uGlowOn', 'uGlowPos', 'uGlowFire', 'uVeil', 'uVeilGlow'] as const) effect.uniforms.set(k, shared[k])
 }
 
+/**
+ * Takram's coverage comes from a tiled weather texture that knows nothing of the baked map the cloud shell draws,
+ * so the volumetric clouds also covered clear land. Scale it per point by the map: the low layers (r, g) by the
+ * low cloud cover, the high layer (b) by the cirrus cover. Until the map exists the takram weather applies alone.
+ */
+function patchCloudCover(
+  material: ShaderMaterial,
+  map: IUniform<CubeTexture | null>,
+  mapOn: Uniform<number>,
+  onError: (message: string) => void,
+): void {
+  const src = material.fragmentShader
+  const a = 'vec2 getGlobeUv(const vec3 position) {'
+  const b = '  vec4 heightScale = shapeAlteringFunction(weather.heightFraction, shapeAlteringBiases);'
+  if (!src.includes(a) || !src.includes(b)) {
+    onError('clouds: cover patch did not apply (shader changed)')
+    return
+  }
+  // Every sampleWeather call follows a getGlobeUv call at the same position, so the global carries it there.
+  material.fragmentShader = src
+    .replace(
+      a,
+      `uniform samplerCube uCoverMap;
+uniform float uCoverMapOn;
+vec3 coverPosition;
+${a}
+  coverPosition = position;`,
+    )
+    .replace(
+      b,
+      `  if (uCoverMapOn > 0.5) {
+    localWeather.rgb *= textureLod(uCoverMap, normalize(coverPosition), 0.0).rrg;
+  }
+${b}`,
+    )
+  const uniforms = material.uniforms as Record<string, IUniform>
+  uniforms.uCoverMap = map
+  uniforms.uCoverMapOn = mapOn
+  material.needsUpdate = true
+}
+
 export interface AtmosphereQuality {
   clouds: CloudsQualityPreset | null
   cloudsResolutionScale: number
+  /** takram's temporal upscale ray-marches one pixel per 4x4 block per frame; it leaves the clouds speckled. */
+  cloudsTemporalUpscale: boolean
   multisampling: number
   smaa: boolean
 }
@@ -158,6 +222,7 @@ export class AtmosphereRig {
   private clouds: CloudsEffect | null = null
   private cloudBaseDensity: number[] = []
   private volumetricActive = true
+  private readonly cloudMapOn = new Uniform(0)
   private readonly generator: PrecomputedTexturesGenerator
   private textures: PrecomputedTextures | null = null
   /** Radiance is in Takram's relative-luminance units; 10 was the fixed exposure before auto exposure. */
@@ -166,7 +231,7 @@ export class AtmosphereRig {
   private readonly toneMapping = new ToneMappingEffect({ mode: ToneMappingMode.AGX })
   private readonly smaa = new SMAAEffect({ preset: SMAAPreset.MEDIUM })
   private passes: EffectPass[] = []
-  private quality: AtmosphereQuality = { clouds: null, cloudsResolutionScale: 1, multisampling: 0, smaa: true }
+  private quality: AtmosphereQuality = { clouds: null, cloudsResolutionScale: 1, cloudsTemporalUpscale: true, multisampling: 0, smaa: true }
   private readonly onCloudsChange = (event: CloudsEffectChangeEvent): void => {
     const c = this.clouds
     if (!c) return
@@ -181,6 +246,8 @@ export class AtmosphereRig {
     private readonly camera: PerspectiveCamera,
     private readonly shared: SharedTileUniforms,
     private readonly onError: (message: string) => void,
+    /** The cloud shell's baked map; the volumetric clouds take their coverage from it. */
+    private readonly cloudMap: IUniform<CubeTexture | null> = new Uniform(null),
   ) {
     this.generator = new PrecomputedTexturesGenerator(renderer)
 
@@ -306,6 +373,8 @@ export class AtmosphereRig {
     load3d('shape.bin', CLOUD_SHAPE_TEXTURE_SIZE, (t) => (clouds.shapeTexture = t))
     load3d('shape_detail.bin', CLOUD_SHAPE_DETAIL_TEXTURE_SIZE, (t) => (clouds.shapeDetailTexture = t))
     clouds.stbnTexture = createNoise3D()
+    patchCloudCover(clouds.cloudsPass.currentMaterial, this.cloudMap, this.cloudMapOn, this.onError)
+    patchCloudCover(clouds.shadowPass.currentMaterial, this.cloudMap, this.cloudMapOn, this.onError)
     clouds.events.addEventListener('change', this.onCloudsChange)
     this.assignCloudTextures(clouds)
     return clouds
@@ -326,6 +395,7 @@ export class AtmosphereRig {
     if (this.clouds && q.clouds) {
       this.clouds.qualityPreset = q.clouds
       this.clouds.resolutionScale = q.cloudsResolutionScale
+      this.clouds.temporalUpscale = q.cloudsTemporalUpscale
     }
     this.composer.multisampling = q.multisampling
     this.rebuildPasses()
@@ -354,9 +424,11 @@ export class AtmosphereRig {
       ? new EffectPass(this.camera, this.clouds!, this.aerial)
       : new EffectPass(this.camera, this.aerial)
     const tonePass = new EffectPass(this.camera, this.exposure, this.toneMapping)
-    tonePass.dithering = true
     this.passes = [atmospherePass, tonePass]
     if (this.quality.smaa) this.passes.push(new EffectPass(this.camera, this.smaa))
+    // Dither the pass that writes the 8-bit canvas, after its sRGB encoding; dither in an earlier pass is lost
+    // and the sun glint on the ocean shows its 8-bit steps as rings.
+    this.passes[this.passes.length - 1]!.dithering = true
     this.composer.addPass(atmospherePass)
     // Meters the HDR result of the atmosphere pass (clouds included) before exposure and tone mapping.
     this.composer.addPass(this.autoExposure)
@@ -410,6 +482,8 @@ export class AtmosphereRig {
 
   /** Per-frame state: sun/moon directions, star orientation and the point lights focus on. */
   update(sun: Vector3, moon: Vector3, eciToEcef: Matrix4, focus: Vector3): void {
+    // Read here, after the frame's bake step, so the cover map switches on in the frame it completes.
+    this.cloudMapOn.value = this.cloudMap.value ? 1 : 0
     const sky = this.sky.material
     sky.sunDirection.copy(sun)
     sky.moonDirection.copy(moon)

@@ -1,20 +1,24 @@
-import { existsSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { defineConfig } from 'vitest/config'
 
-// Every dev/*.html is a standalone harness page for one module; index.html is the game.
-const devDir = resolve(import.meta.dirname, 'dev')
-const devPages = Object.fromEntries(
-  (existsSync(devDir) ? readdirSync(devDir) : [])
-    .filter((f) => f.endsWith('.html'))
-    .map((f) => [`dev-${f.replace(/\.html$/, '')}`, resolve(import.meta.dirname, 'dev', f)]),
-)
-
+// index.html is the game, methods.html the sources page. The dev/*.html harness pages are served by the dev
+// server only and stay out of the production build.
 export default defineConfig({
   build: {
     target: 'es2022',
-    rollupOptions: {
-      input: { main: resolve(import.meta.dirname, 'index.html'), methods: resolve(import.meta.dirname, 'methods.html'), ...devPages },
+    rolldownOptions: {
+      input: { main: resolve(import.meta.dirname, 'index.html'), methods: resolve(import.meta.dirname, 'methods.html') },
+      // Libraries change less often than the game, so they get their own cacheable chunks.
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'three-core', test: /node_modules\/three\/build\/three\.core/ },
+            { name: 'three', test: /node_modules\/three\// },
+            { name: 'takram', test: /node_modules\/@takram\// },
+            { name: 'vendor', test: /node_modules\// },
+          ],
+        },
+      },
     },
   },
   test: {

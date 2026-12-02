@@ -1091,6 +1091,9 @@ uniform float uPhase;
 uniform float uTorus;
 varying vec3 vLocal;
 
+// Orthonormal turn between octaves, so the lattice axes of the octaves do not line up.
+const mat3 OCT_ROT = mat3(0.00, 0.80, 0.60, -0.80, 0.36, -0.48, -0.60, -0.48, 0.64);
+
 float fbm(vec3 p) {
   float s = 0.0;
   float a = 0.5;
@@ -1098,7 +1101,7 @@ float fbm(vec3 p) {
   for (int i = 0; i < OCTAVES; i++) {
     s += a * texture(uNoise, p).r;
     norm += a;
-    p = p * 2.03 + vec3(0.31, 0.17, 0.43);
+    p = OCT_ROT * p * 2.03 + vec3(0.31, 0.17, 0.43);
     a *= 0.5;
   }
   return s / norm;
@@ -1134,7 +1137,10 @@ float density(vec3 p, out float core) {
   if (b < -0.35 && s < -0.35) return 0.0;
   // Noise in metres per cloud thickness: a wide flat cloud gets many lobes along its rim, not a few stretched ones.
   vec3 q = vec3(p.xy, p.z - groundZ(p.xy) - uBall.x) / min(uBall.y, 2.0 * uBall.z);
-  float n = fbm(q * 0.55 + vec3(0.0, 0.0, -uPhase));
+  // The noise texture repeats every 1.8 thicknesses; on a plume many thicknesses wide that reads as a grid from
+  // above. A slow sideways warp with an incommensurate period shifts each repeat by a different amount.
+  vec2 warp = vec2(texture(uNoise, vec3(q.xy * 0.071, 0.21)).r, texture(uNoise, vec3(q.yx * 0.071, 0.63)).r) - 0.5;
+  float n = fbm(q * 0.55 + vec3(warp * 1.6, -uPhase));
   // Noise lobes taper to zero inside the march boxes (ball 1.3 radii, stem 1.4), so no box face cuts them.
   float db = smoothstep(0.0, 0.45, b + (n - 0.5) * 0.7) * smoothstep(-0.3, -0.1, b);
   float ds = smoothstep(0.0, 0.5, s + (n - 0.5) * 0.9) * smoothstep(-0.4, -0.2, s);

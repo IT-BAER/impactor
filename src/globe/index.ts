@@ -39,22 +39,22 @@ export const QUALITY_PRESETS: Record<QualityPreset, PresetSettings> = {
   low: {
     pixelRatioCap: 0.75,
     tiles: { threshold: 3, maxTiles: 140 },
-    atmosphere: { clouds: null, cloudsResolutionScale: 1, multisampling: 0, smaa: true },
+    atmosphere: { clouds: null, cloudsResolutionScale: 1, cloudsTemporalUpscale: true, multisampling: 0, smaa: true },
   },
   medium: {
     pixelRatioCap: 1,
     tiles: { threshold: 2, maxTiles: 220 },
-    atmosphere: { clouds: null, cloudsResolutionScale: 1, multisampling: 0, smaa: true },
+    atmosphere: { clouds: null, cloudsResolutionScale: 1, cloudsTemporalUpscale: true, multisampling: 0, smaa: true },
   },
   high: {
     pixelRatioCap: 1.5,
     tiles: { threshold: 1.5, maxTiles: 320 },
-    atmosphere: { clouds: 'medium', cloudsResolutionScale: 0.75, multisampling: 4, smaa: false },
+    atmosphere: { clouds: 'medium', cloudsResolutionScale: 0.5, cloudsTemporalUpscale: false, multisampling: 4, smaa: false },
   },
   ultra: {
     pixelRatioCap: 2,
     tiles: { threshold: 1, maxTiles: 450 },
-    atmosphere: { clouds: 'high', cloudsResolutionScale: 1, multisampling: 4, smaa: false },
+    atmosphere: { clouds: 'high', cloudsResolutionScale: 0.75, cloudsTemporalUpscale: false, multisampling: 4, smaa: false },
   },
 }
 
@@ -114,7 +114,7 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
   const veilShell = createVeilShell(shared, cloudShell.material.uniforms.uDetail!.value)
   scene.add(veilShell)
 
-  const atmosphere = new AtmosphereRig(renderer, scene, camera, shared, reportError)
+  const atmosphere = new AtmosphereRig(renderer, scene, camera, shared, reportError, cloudShell.material.uniforms.uCloudMap!)
   const heightAt = (lat: number, lon: number) => tiles.heightAt(lat, lon)
   const controls = new GlobeControls(camera, canvas, heightAt)
   setLookAt(camera, { target: new Vector3(...xyz(geodeticToEcef(30 * DEG, 15 * DEG, 0))), heading: 0, pitch: -Math.PI / 2, range: 1.8e7 })
@@ -183,6 +183,7 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
     // Wrapped so the float keeps sub-frame resolution.
     shared.uGlowTime.value = (shared.uGlowTime.value + dtS) % 4096
     cloudShell.visible = fades.shell > 0.001
+    if (!cloudShell.visible && fades.volumetricActive) cloudShell.bakeStep(renderer)
     const rect = canvas.getBoundingClientRect()
     const { origin, dir } = screenRay(camera, canvas, rect.left + canvas.clientWidth / 2, rect.top + canvas.clientHeight / 2)
     const hit = pickSurface(origin, dir, heightAt, 1)

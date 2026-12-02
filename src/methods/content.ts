@@ -209,6 +209,9 @@ export const stages: readonly Stage[] = [
     down and the box is run again (three runs at most) until the largest run-up is within 10 % of the limit. The deep-water height
     <var>H</var><sub>0</sub> is the height of the largest incoming wave at the box edge, from its crest to the deeper neighbouring trough. It is brought
     back to deep water with the linear shoaling coefficient and reduced by the 1/<var>r</var> decay from the box edge to the nearest coast.
+    Because <var>H</var><sub>0</sub> is a deep-water equivalent, linear shoaling over the sea floor between the box edge and the coast does
+    not change it: shoaling depends only on the depth where the wave is measured. What the 1/<var>r</var> step leaves out is refraction, the
+    focusing of the wave on headlands and its spreading in bays.
     The slope <var>s</var> is the mean slope between the shore and the breaking depth. It is taken from the box grid, or from the global grid
     two degrees around the box if that slope is gentler and the global grid resolves the shelf with at least three cells (a numerical choice).
     Depth, area and people affected are shown as low confidence.</p>`,
@@ -367,7 +370,7 @@ export const limits = {
     capped by the water depth. The scale is measured in a run without advection terms; the app's solver has them, and they steepen a large wave. For a 1 km stony body over a flat
     5 km ocean the scaled heights are up to 9 % above the law within about 900 km and about 5 % below it at 2700 km (measured with the CPU twin of the solver). Always low confidence.</li>
     <li><strong>Coastal flooding.</strong> The run-up limit is a fit to model runs on plane slopes; real coasts are not plane. The deep-water height is carried from the edge of the box
-    to the coast with the 1/<var>r</var> law alone, without the sea floor in between. The elevation grid has 30 arc-second cells (about 900 m) and shows no buildings, sea walls or dunes.</li>
+    to the coast with the 1/<var>r</var> law alone, without refraction, so headlands can see higher and bays lower run-up than shown. The elevation grid has 30 arc-second cells (about 900 m) and shows no buildings, sea walls or dunes.</li>
     <li><strong>Global classes.</strong> Boundaries of the energy classes are uncertain by about an order of magnitude. The crust-melt and Moon-forming energies are derived order-of-magnitude values, not published figures.</li>
     <li><strong>Planet scale.</strong> Above the planet-scale threshold only energy comparisons are shown. An energy above the binding energy is necessary, not sufficient, for the planet to be dispersed.</li>
     <li><strong>Uncertain constants.</strong> Crater scaling constants are uncertain within about 0.8 to 1.5, luminous efficiency over two orders of magnitude (10<sup>&minus;4</sup> to 10<sup>&minus;2</sup>),
