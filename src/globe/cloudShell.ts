@@ -1,10 +1,10 @@
-import { Mesh, NormalBlending, ShaderMaterial, SphereGeometry, Uniform, Vector3, Vector4, type CubeTexture, type WebGLRenderer } from 'three'
+import { Mesh, NormalBlending, ShaderMaterial, SphereGeometry, Uniform, Vector3, Vector4, type WebGLRenderer } from 'three'
 import type { ImpactScar } from '../contracts'
-import { CIRRUS_TAU_SCALE, CloudMapBaker, LOW_TAU_SCALE, needsRebake, sunDeclinationDeg } from './cloudBake'
+import { CloudMapBaker, needsRebake, sunDeclinationDeg } from './cloudBake'
 import { createDetailNoiseTexture, DETAIL_PERIOD } from './cloudDetail'
 import { DEG, geodeticToEcef, WGS84_A, WGS84_B } from './ellipsoid'
 import { MAX_SCARS, RIM_FALLOFF_LIMIT } from './scar'
-import { bodyShadowGlsl, brunetonDefines, brunetonHeader, cloudDiffuseGlsl, glowLightGlsl, resolveBruneton, scarGlsl, veilGlsl, type SharedTileUniforms } from './tileMaterial'
+import { bodyShadowGlsl, brunetonDefines, brunetonHeader, cloudDiffuseGlsl, glowLightGlsl, resolveBruneton, scarGlsl, shellOpticsGlsl, veilGlsl, type SharedTileUniforms } from './tileMaterial'
 
 /** Height of the cloud shell above the ellipsoid. */
 export const CLOUD_SHELL_HEIGHT_M = 2500
@@ -14,6 +14,13 @@ export const CLOUD_SHELL_HEIGHT_M = 2500
  * a crater rim lifts through it hides it along a hard height contour, so the clouds must be gone below that contour.
  */
 export const SCAR_CLOUD_FADE_M = [600, 1600] as const
+
+/**
+ * Terrain up to this height stays under the shell once the camera is high (camera altitudes in m below). Peaks above
+ * the shell height cut holes along their height contour; seen from low altitude they rise above the deck.
+ */
+export const SHELL_CLEARS_TERRAIN_M = 9000
+export const SHELL_DEPTH_BIAS_ALT_M = [40_000, 150_000] as const
 
 /** Share of the shell clouds kept over ground lifted by h metres (CPU copy of the GLSL scarCloudCover). */
 export function scarCloudCover(h: number): number {
@@ -42,6 +49,7 @@ uniform vec3 altitudeCorrection;
 uniform float uOpacity;
 uniform samplerCube uCloudMap;
 uniform highp sampler3D uDetail;
+${shellOpticsGlsl}
 ${glowLightGlsl}
 uniform vec3 uGlowPos;
 uniform vec4 uGlowFire;
@@ -61,11 +69,19 @@ float hgPhase(float cosTheta, float g) {
 }
 
 void main() {
-  #include <logdepthbuf_fragment>
   vec3 up = normalize(vWorld);
+  #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+  // Depth moved towards the camera by the slant path from the shell up to SHELL_CLEARS_TERRAIN_M, from a high camera.
+  vec3 toCam = cameraPosition - vWorld;
+  float camDist = length(toCam);
+  float lift = ${(SHELL_CLEARS_TERRAIN_M - CLOUD_SHELL_HEIGHT_M).toFixed(1)} * smoothstep(${SHELL_DEPTH_BIAS_ALT_M[0].toFixed(1)}, ${SHELL_DEPTH_BIAS_ALT_M[1].toFixed(1)}, length(cameraPosition) - 6.371e6);
+  float slant = lift / max(abs(dot(up, toCam)) / camDist, 0.15);
+  gl_FragDepth = vIsPerspective == 0.0 ? gl_FragCoord.z : log2(1.0 + (vFragDepth - 1.0) * max(1.0 - slant / camDist, 0.05)) * logDepthBufFC * 0.5;
+  #endif
   vec4 map = texture(uCloudMap, up);
-  float tauL = -${LOW_TAU_SCALE.toFixed(1)} * log(max(1.0 - map.r, 1e-3));
-  float tauC = -${CIRRUS_TAU_SCALE.toFixed(1)} * log(max(1.0 - map.g, 1e-3));
+  vec2 tau = shellTau(map);
+  float tauL = tau.x;
+  float tauC = tau.y;
   if (tauL + tauC < 0.02) discard;
   // Uplift of crater rims, measured like the terrain does it (along the scar's up axis).
   float scarCover = 1.0;
@@ -129,9 +145,9 @@ void main() {
     skyL = skyL * vSky + sunL * vSunDiffuse;
     sunL *= vDirect;
   }
-  float tauS = tauL / sqrt(muV);
-  float reflL = 0.15 * tauS / (2.0 + 0.15 * tauS);
-  float alphaL = max(reflL, 1.0 - exp(-0.25 * tauL / muV));
+  vec4 optics = shellOptics(tauL, tauC, muV);
+  float reflL = optics.x;
+  float alphaL = optics.y;
   float thinL = exp(-0.3 * tauL);
   vec3 colL = (sunL * (1.0 + 0.15 * thinL * max(hg - 1.0, 0.0)) + skyL) * RECIPROCAL_PI * (0.9 * reflL + (alphaL - reflL) * 0.1);
 
@@ -147,16 +163,15 @@ void main() {
 
   vec3 skyC;
   vec3 sunC = GetSunAndSkyIrradiance(posKm + up * 7.5, normalize(up + sunDirection * 0.1), sunDirection, skyC);
-  float tauCs = tauC / muV;
-  float reflC = 0.25 * tauCs / (2.0 + 0.25 * tauCs);
-  float alphaC = min(reflC * 1.1, 1.0);
+  float reflC = optics.z;
+  float alphaC = optics.w;
   vec3 colC = (sunC * (1.0 + 0.4 * max(hg - 1.0, 0.0)) + skyC) * RECIPROCAL_PI * reflC;
 
   vec3 color = colC + (1.0 - alphaC) * colL;
   float alpha = alphaC + (1.0 - alphaC) * alphaL;
   if (alpha * uOpacity * scarCover < 0.002) discard;
   // Premultiplied: the alpha written is what hides the ground. At night the cloud passes part of the ground light
-  // on diffusely (unblurred here; the blur radius is a few pixels at orbital distance).
+  // on diffusely; the tiles blur that share of their city lights (tileMaterial).
   gl_FragColor = vec4(color, alpha - cloudDiffuseFromBelow(alpha, dot(up, sunDirection))) * (uOpacity * scarCover);
 }
 `)
@@ -174,7 +189,6 @@ export function createCloudShell(
       ...shared,
       uOpacity: new Uniform(0),
       uTime: new Uniform(0),
-      uCloudMap: new Uniform<CubeTexture | null>(null),
       uDetail: new Uniform(createDetailNoiseTexture()),
       uScarCount: new Uniform(0),
       uScarPos: new Uniform(Array.from({ length: MAX_SCARS }, () => new Vector3())),

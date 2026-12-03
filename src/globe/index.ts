@@ -183,6 +183,7 @@ export async function createGlobe(container: HTMLElement, options: GlobeOptions 
     // Wrapped so the float keeps sub-frame resolution.
     shared.uGlowTime.value = (shared.uGlowTime.value + dtS) % 4096
     cloudShell.visible = fades.shell > 0.001
+    shared.uShellOpacity.value = cloudShell.visible ? fades.shell : 0
     if (!cloudShell.visible && fades.volumetricActive) cloudShell.bakeStep(renderer)
     const rect = canvas.getBoundingClientRect()
     const { origin, dir } = screenRay(camera, canvas, rect.left + canvas.clientWidth / 2, rect.top + canvas.clientHeight / 2)
