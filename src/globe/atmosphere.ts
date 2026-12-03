@@ -403,7 +403,9 @@ export class AtmosphereRig {
       sky: false,
       transmittance: true,
       inscatter: true,
-      correctGeometricError: false,
+      // Coarse orbital tiles are flat chords up to ~2 km under the surface; the aerial perspective there drew their
+      // vertex rows as a grid. Takram moves points to the sphere from about 330 km (full from ~990 km), none closer.
+      correctGeometricError: true,
     })
     patchLogDepthViewZ(this.aerial, onError)
     patchVeilInscatter(this.aerial, shared, onError)
