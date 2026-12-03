@@ -4,6 +4,7 @@ import {
   Vector2,
   Vector3,
   Vector4,
+  type CubeTexture,
   type Data3DTexture,
   type Texture,
 } from 'three'
@@ -21,6 +22,7 @@ import {
 } from '@takram/three-atmosphere'
 import { common, definitions, runtime } from '@takram/three-atmosphere/shaders/bruneton'
 import { resolveIncludes } from '@takram/three-geospatial'
+import { CIRRUS_TAU_SCALE, LOW_TAU_SCALE } from './cloudBake'
 import { MAX_FLOOD_OVERLAYS, oceanFilterGlsl } from './oceanFilter'
 import { MAX_SCARS, RIM_FALLOFF_LIMIT } from './scar'
 import { TILE_GRID_VERTS } from './tileGeometry'
@@ -77,6 +79,9 @@ export function createSharedTileUniforms(atmosphere = AtmosphereParameters.DEFAU
     uVaporGlow: new Uniform(new Vector3()),
     // Intact impactor for its shadow: centre (world, m) and radius (m; 0 = none).
     uBody: new Uniform(new Vector4()),
+    // Baked cloud coverage (cloudBake) and the opacity of the orbital cloud shell drawn over it (0 = hidden).
+    uCloudMap: new Uniform<CubeTexture | null>(null),
+    uShellOpacity: new Uniform(0),
   }
 }
 
@@ -127,6 +132,26 @@ float cloudDiffuseFromBelow(float alpha, float sunUp) {
   // alpha resolves an optical depth up to about 7; real decks are thicker, so 0.25 stands for 0.75 (1 - g).
   float tau = -log(max(1.0 - alpha, 1e-3));
   return max(0.0, 1.0 / (1.0 + 0.25 * tau) - (1.0 - alpha)) * (1.0 - smoothstep(-0.14, 0.06, sunUp));
+}
+`
+
+/**
+ * Optics of the cloud shell's two layers for the coverage map: optical depths (low, cirrus) and per layer the
+ * reflectance and opacity at view cosine muV. Shared by the shell and the tiles below it.
+ */
+export const shellOpticsGlsl = /* glsl */ `
+vec2 shellTau(vec4 map) {
+  return vec2(-${LOW_TAU_SCALE.toFixed(1)} * log(max(1.0 - map.r, 1e-3)), -${CIRRUS_TAU_SCALE.toFixed(1)} * log(max(1.0 - map.g, 1e-3)));
+}
+
+// (reflL, alphaL, reflC, alphaC)
+vec4 shellOptics(float tauL, float tauC, float muV) {
+  float tauS = tauL / sqrt(muV);
+  float reflL = 0.15 * tauS / (2.0 + 0.15 * tauS);
+  float alphaL = max(reflL, 1.0 - exp(-0.25 * tauL / muV));
+  float tauCs = tauC / muV;
+  float reflC = 0.25 * tauCs / (2.0 + 0.25 * tauCs);
+  return vec4(reflL, alphaL, reflC, min(reflC * 1.1, 1.0));
 }
 `
 
@@ -410,6 +435,10 @@ uniform float uHasBm;
 uniform sampler2D uNight;
 uniform vec4 uNightST;
 uniform float uHasNight;
+uniform samplerCube uCloudMap;
+uniform float uShellOpacity;
+${cloudDiffuseGlsl}
+${shellOpticsGlsl}
 ${glowLightGlsl}
 uniform vec3 uGlowPos;
 uniform vec4 uGlowFire;
@@ -450,6 +479,34 @@ vec3 textureBSpline(sampler2D tex, vec2 uv, vec2 dx, vec2 dy) {
   vec3 a = textureGrad(tex, vec2(h0.x, h0.y), dx, dy).rgb * g0.x + textureGrad(tex, vec2(h1.x, h0.y), dx, dy).rgb * g1.x;
   vec3 b = textureGrad(tex, vec2(h0.x, h1.y), dx, dy).rgb * g0.x + textureGrad(tex, vec2(h1.x, h1.y), dx, dy).rgb * g1.x;
   return a * g0.y + b * g1.y;
+}
+
+// The same B-spline over one mip level.
+vec3 textureBSplineLevel(sampler2D tex, vec2 uv, float lod) {
+  vec2 size = vec2(textureSize(tex, int(lod)));
+  vec2 st = uv * size - 0.5;
+  vec2 i = floor(st);
+  vec2 f = st - i;
+  vec2 f2 = f * f;
+  vec2 f3 = f2 * f;
+  vec2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+  vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+  vec2 w3 = f3 / 6.0;
+  vec2 g0 = w0 + w1;
+  vec2 g1 = 1.0 - g0;
+  vec2 h0 = (i - 0.5 + w1 / g0) / size;
+  vec2 h1 = (i + 1.5 + w3 / g1) / size;
+  vec3 a = textureLod(tex, vec2(h0.x, h0.y), lod).rgb * g0.x + textureLod(tex, vec2(h1.x, h0.y), lod).rgb * g1.x;
+  vec3 b = textureLod(tex, vec2(h0.x, h1.y), lod).rgb * g0.x + textureLod(tex, vec2(h1.x, h1.y), lod).rgb * g1.x;
+  return a * g0.y + b * g1.y;
+}
+
+// Distance (texels of level 0) from uv to the nearest edge texel centre of a baked texture: its taps beyond that
+// edge clamp, while the neighbour tile sees real data there.
+float bakeEdgeTexels(vec2 uv, float size) {
+  vec2 x = uv * size - 0.5;
+  vec2 e = min(x, size - 1.0 - x);
+  return min(e.x, e.y);
 }
 
 float hash12(vec2 p) {
@@ -582,6 +639,9 @@ void main() {
   float dark = 1.0 - smoothstep(0.3, 0.5, dot(srgb, vec3(0.3, 0.5, 0.2)));
   float bluish = smoothstep(-0.03, 0.06, srgb.b - max(srgb.r, srgb.g * 0.85));
   float water = hWater * clamp(dark * (0.45 + bluish), 0.0, 1.0);
+  // Blue Marble stores inland lakes near black (Lake Victoria 1, 8, 2 of 255; the ocean 2, 5, 20; its darkest land
+  // about 50): above sea level, where the long-range blend shows them, such pixels are open water as well.
+  water = max(water, bmWeight * (1.0 - hWater) * (1.0 - smoothstep(0.03, 0.06, dot(bm, vec3(0.3, 0.5, 0.2)))));
 
   // Pixel footprint (m) for the wave tilt fade; derivatives are taken here, in uniform control flow.
   float footprintM = length(fwidth(vLocal));
@@ -728,8 +788,9 @@ void main() {
   vec3 diffuseAlbedo = albedo * (1.0 - water * fresnelV);
   vec3 radiance = diffuseAlbedo * RECIPROCAL_PI * (sunIrradiance + skyIrradiance);
 
-  // GGX glint; unresolved waves widen the lobe with the pixel footprint.
-  float rough = mix(0.07, 0.28, smoothstep(2e4, 4e6, dist));
+  // GGX glint; unresolved waves widen the lobe with the pixel footprint. From orbit it reaches the Cox-Munk width
+  // of a 7 m/s wind (mean square slope 0.039, GGX alpha 0.2 = rough^2).
+  float rough = mix(0.07, 0.45, smoothstep(2e4, 4e6, dist));
   if (water > 0.0) {
     vec3 spec = sunIrradiance * ggxLobe(N, V, sunDirection, rough, NoV);
     vec3 skyReflection = skyIrradiance * RECIPROCAL_PI * fresnelV;
@@ -763,8 +824,31 @@ void main() {
   if (night > 0.0) {
     // Magnified texels get the B-spline; at a texel per pixel or more the mip chain already smooths, one tap is enough.
     vec3 nl = textureGrad(uNight, nightUv, nightDx, nightDy).rgb;
+    float nightSize = float(textureSize(uNight, 0).x);
+    float nightEdge = bakeEdgeTexels(nightUv, nightSize);
     if (nightTexelsPerPx < 1.0) {
-      nl = mix(textureBSpline(uNight, nightUv, nightDx, nightDy), nl, smoothstep(0.7, 1.0, nightTexelsPerPx));
+      // Within a texel of the baked tile's edge the B-spline reads clamped texels; bilinear there equals the
+      // neighbour's value, since both tiles hold a texel centred on the shared edge.
+      nl = mix(textureBSpline(uNight, nightUv, nightDx, nightDy), nl, max(smoothstep(0.7, 1.0, nightTexelsPerPx), 1.0 - smoothstep(0.0, 1.0, nightEdge)));
+    }
+    // Under the orbital cloud shell part of the light leaves the deck diffusely, spread over about a kilometre
+    // (CLOUD_GLOW_SPREAD_M in atmosphere.ts). The shell passes that share on as is, so it is blurred here, with the
+    // weight diffuse / (direct + diffuse). Near the baked edge the blurred levels would read clamped texels.
+    if (uShellOpacity > 0.0 && uHasNight > 0.0) {
+      vec2 tau = shellTau(textureLod(uCloudMap, up, max(log2(footprintM / 6500.0), 0.0)));
+      if (tau.x + tau.y >= 0.02) {
+        vec4 o = shellOptics(tau.x, tau.y, max(abs(dot(up, V)), 0.08));
+        float a = o.w + (1.0 - o.w) * o.y;
+        float diffuse = uShellOpacity * cloudDiffuseFromBelow(a, sunUp);
+        // A B-spline over mip level L spreads by about 0.6 * 2^L texels of level 0.
+        float lod = clamp(log2(1000.0 * nightTexelsPerPx / (0.6 * footprintM)), 0.0, 5.0);
+        float w = diffuse / max(1.0 - uShellOpacity * a + diffuse, 1e-3) * smoothstep(0.0, exp2(lod + 1.0), nightEdge);
+        if (w > 0.0) {
+          float l0 = floor(lod);
+          vec3 blur = mix(textureBSplineLevel(uNight, nightUv, l0), textureBSplineLevel(uNight, nightUv, l0 + 1.0), lod - l0);
+          nl = mix(nl, blur, w);
+        }
+      }
     }
     vec3 lights = nl * uHasNight * mercatorFade;
     // The data has 400 to 600 m pixels. Closer in, the light takes a sodium/LED lamp colour (luminance 1): the data's
