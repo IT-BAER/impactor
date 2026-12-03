@@ -118,6 +118,18 @@ export function brunetonDefines(): Record<string, string> {
 }
 export type SharedTileUniforms = ReturnType<typeof createSharedTileUniforms>
 
+/**
+ * Light from below that a cloud of opacity alpha passes on diffusely (two-stream, forward-peaked phase), on the
+ * night side only: by day it is lost in the cloud's own reflection. The weight follows the city lights' night factor.
+ */
+export const cloudDiffuseGlsl = /* glsl */ `
+float cloudDiffuseFromBelow(float alpha, float sunUp) {
+  // alpha resolves an optical depth up to about 7; real decks are thicker, so 0.25 stands for 0.75 (1 - g).
+  float tau = -log(max(1.0 - alpha, 1e-3));
+  return max(0.0, 1.0 / (1.0 + 0.25 * tau) - (1.0 - alpha)) * (1.0 - smoothstep(-0.14, 0.06, sunUp));
+}
+`
+
 /** Optical depth of the impact veil (dust and fire smoke) over a point; needs uGlowOn, uGlowPos and uGlowFire. */
 export const veilGlsl = /* glsl */ `
 uniform vec3 uVeil;
@@ -314,8 +326,9 @@ void main() {
   #include <logdepthbuf_vertex>
   #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
   vFragDepthC = 1.0 + gl_Position.w;
-  // Skirt vertices follow the grid vertices in the tile's vertex buffer.
-  vSkirt = gl_VertexID >= SKIRT_FIRST ? 1.0 : 0.0;
+  // Skirt vertices follow the grid vertices in the tile's vertex buffer. A huge value keeps the interpolated vSkirt
+  // above 0 on every covered skirt sample, however close to the grid edge (flat would hang on the provoking vertex).
+  vSkirt = gl_VertexID >= SKIRT_FIRST ? 1e20 : 0.0;
   #endif
 }
 `
@@ -417,6 +430,26 @@ varying vec3 vViewPos;
 
 vec3 srgbToLinear(vec3 c) {
   return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+
+// Cubic B-spline sample from four bilinear taps. Explicit gradients, so it may run in non-uniform control flow.
+vec3 textureBSpline(sampler2D tex, vec2 uv, vec2 dx, vec2 dy) {
+  vec2 size = vec2(textureSize(tex, 0));
+  vec2 st = uv * size - 0.5;
+  vec2 i = floor(st);
+  vec2 f = st - i;
+  vec2 f2 = f * f;
+  vec2 f3 = f2 * f;
+  vec2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+  vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+  vec2 w3 = f3 / 6.0;
+  vec2 g0 = w0 + w1;
+  vec2 g1 = 1.0 - g0;
+  vec2 h0 = (i - 0.5 + w1 / g0) / size;
+  vec2 h1 = (i + 1.5 + w3 / g1) / size;
+  vec3 a = textureGrad(tex, vec2(h0.x, h0.y), dx, dy).rgb * g0.x + textureGrad(tex, vec2(h1.x, h0.y), dx, dy).rgb * g1.x;
+  vec3 b = textureGrad(tex, vec2(h0.x, h1.y), dx, dy).rgb * g0.x + textureGrad(tex, vec2(h1.x, h1.y), dx, dy).rgb * g1.x;
+  return a * g0.y + b * g1.y;
 }
 
 float hash12(vec2 p) {
@@ -552,6 +585,10 @@ void main() {
 
   // Pixel footprint (m) for the wave tilt fade; derivatives are taken here, in uniform control flow.
   float footprintM = length(fwidth(vLocal));
+  vec2 nightUv = vUv * uNightST.xy + uNightST.zw;
+  vec2 nightDx = dFdx(nightUv);
+  vec2 nightDy = dFdy(nightUv);
+  float nightTexelsPerPx = max(length(nightDx), length(nightDy)) * float(textureSize(uNight, 0).x);
 
   // Tsunami overlay, only where the terrain is at or below sea level. Masked B-spline over the solver cells: smooth
   // slopes at any zoom, and land cells of the wave grid drop out instead of pulling the surface to 0.
@@ -720,13 +757,24 @@ void main() {
   }
   radiance += glowEmission;
 
-  // City lights on the night side (Black Marble: warm bright pixels over a blue moonlit base).
+  // City lights on the night side: the bake holds Black Marble's lights, masked, as linear light.
   float sunUp = dot(up, sunDirection);
   float night = smoothstep(0.06, -0.14, sunUp);
   if (night > 0.0) {
-    vec3 nl = texture(uNight, vUv * uNightST.xy + uNightST.zw).rgb;
-    float lightMask = clamp((nl.r - nl.b * 0.85) * 3.5, 0.0, 1.0) * smoothstep(0.08, 0.45, nl.r);
-    vec3 lights = srgbToLinear(nl) * lightMask * uHasNight * mercatorFade;
+    // Magnified texels get the B-spline; at a texel per pixel or more the mip chain already smooths, one tap is enough.
+    vec3 nl = textureGrad(uNight, nightUv, nightDx, nightDy).rgb;
+    if (nightTexelsPerPx < 1.0) {
+      nl = mix(textureBSpline(uNight, nightUv, nightDx, nightDy), nl, smoothstep(0.7, 1.0, nightTexelsPerPx));
+    }
+    vec3 lights = nl * uHasNight * mercatorFade;
+    // The data has 400 to 600 m pixels. Closer in, the light takes a sodium/LED lamp colour (luminance 1): the data's
+    // own hue is a false-colour ramp with white cores.
+    float I = dot(lights, vec3(0.2126, 0.7152, 0.0722));
+    lights = mix(lights, I * vec3(1.0, 0.56, 0.24) / 0.630, 1.0 - smoothstep(150.0, 600.0, footprintM));
+    // Green ground (parks, fields) and teal ground (rivers, lakes; blue and green above red) of the daytime image
+    // dim it. Darken only: bright ground is no sign of a city (desert), and dusty cities are not grey.
+    float unlit = max(smoothstep(0.0, 0.05, srgb.g - max(srgb.r, srgb.b)), smoothstep(0.035, 0.065, min(srgb.b, srgb.g) - srgb.r));
+    lights *= 1.0 - 0.8 * unlit * (1.0 - smoothstep(100.0, 400.0, footprintM));
     radiance += night * (lights * uNightIntensity * (1.0 - water) + albedo * uNightAmbient + oceanNight * 0.01);
   }
 

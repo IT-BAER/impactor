@@ -18,21 +18,25 @@ import {
   Matrix4,
   Mesh,
   NearestFilter,
+  NoBlending,
   NoColorSpace,
   PlaneGeometry,
   Points,
   RedFormat,
   RepeatWrapping,
+  RGBAFormat,
   ShaderChunk,
+  ShaderMaterial,
   TextureLoader,
   Uniform,
   UnsignedByteType,
   Vector3,
+  WebGLRenderTarget,
   type CubeTexture,
   type IUniform,
   type PerspectiveCamera,
-  type ShaderMaterial,
   type Scene,
+  type Texture,
   type WebGLProgramParametersWithUniforms,
   type WebGLRenderer,
 } from 'three'
@@ -57,7 +61,7 @@ import {
 import { DataTextureLoader, parseUint8Array, STBN_TEXTURE_DEPTH, STBN_TEXTURE_HEIGHT, STBN_TEXTURE_WIDTH } from '@takram/three-geospatial'
 import { AutoExposurePass, ExposureEffect, type ExposureReadout } from './exposure'
 import type { ExposureParams } from './exposureMath'
-import { veilGlsl, type SharedTileUniforms } from './tileMaterial'
+import { cloudDiffuseGlsl, veilGlsl, type SharedTileUniforms } from './tileMaterial'
 
 const ASSETS = `${import.meta.env.BASE_URL}globe/`
 
@@ -202,6 +206,137 @@ ${b}`,
   material.needsUpdate = true
 }
 
+/** Standard deviation (m) of the spread of ground light on its way up through a cloud deck (base plus thickness). */
+const CLOUD_GLOW_SPREAD_M = 1000
+
+/** Copies the rendered scene into a half-size mipmapped buffer: the blurred ground light the clouds pass on. */
+class GroundGlowPass extends Pass {
+  readonly target = new WebGLRenderTarget(1, 1, {
+    type: HalfFloatType,
+    format: RGBAFormat,
+    depthBuffer: false,
+    generateMipmaps: true,
+    minFilter: LinearMipMapLinearFilter,
+    magFilter: LinearFilter,
+  })
+  private readonly material = new ShaderMaterial({
+    name: 'GroundGlowCopy',
+    vertexShader: /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = position.xy * 0.5 + 0.5;
+  gl_Position = vec4(position.xy, 1.0, 1.0);
+}`,
+    // At half size each pixel centre sits between four source texels: one bilinear tap averages them.
+    fragmentShader: /* glsl */ `
+uniform sampler2D inputBuffer;
+varying vec2 vUv;
+void main() {
+  gl_FragColor = vec4(texture2D(inputBuffer, vUv).rgb, 1.0);
+}`,
+    uniforms: { inputBuffer: new Uniform<Texture | null>(null) },
+    blending: NoBlending,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+  })
+
+  constructor() {
+    super('GroundGlowPass')
+    this.needsSwap = false
+    this.fullscreenMaterial = this.material
+    this.target.texture.name = 'clouds.groundGlow'
+  }
+
+  override render(renderer: WebGLRenderer, inputBuffer: WebGLRenderTarget): void {
+    this.material.uniforms.inputBuffer!.value = inputBuffer.texture
+    renderer.setRenderTarget(this.target)
+    renderer.render(this.scene, this.camera)
+  }
+
+  override setSize(width: number, height: number): void {
+    this.target.setSize(Math.max(1, width >> 1), Math.max(1, height >> 1))
+  }
+
+  override dispose(): void {
+    this.target.dispose()
+    this.material.dispose()
+  }
+}
+
+/**
+ * Takram composites the clouds with their direct transmittance only, so at night a deck over a city is black.
+ * Add what the clouds pass on diffusely: the ground light below, blurred over the spread in the deck.
+ */
+function patchCloudGlow(effect: Effect, glow: Texture, onError: (message: string) => void): void {
+  const src = effect.getFragmentShader()
+  const a = 'uniform sampler2D overlayBuffer;'
+  const b = `  if (overlay.a == 1.0) {
+    outputColor = overlay;
+    return;
+  }`
+  const c = 'outputColor = vec4(radiance, inputColor.a);'
+  const d = '  outputColor.rgb = outputColor.rgb * (1.0 - overlay.a) + overlay.rgb;'
+  const ci = src.indexOf(c)
+  const di = ci < 0 ? -1 : src.indexOf(d, ci)
+  if (!src.includes(a) || !src.includes(b) || di < 0) {
+    onError('aerial perspective: cloud glow patch did not apply (shader changed)')
+    return
+  }
+  const glowed = `${d}
+  float glowShare = cloudDiffuseFromBelow(overlay.a, dot(normalize(positionECEF), sunDirection));
+  if (glowShare > 0.0) {
+    float spreadPx = ${CLOUD_GLOW_SPREAD_M.toFixed(1)} / max(length(viewPosition) * fragmentAngle * 0.7071, 1e-3);
+    outputColor.rgb += groundGlow(uv, spreadPx) * glowShare;
+  }`
+  const patched = (src.slice(0, di) + glowed + src.slice(di + d.length))
+    .replace(
+      a,
+      `${a}
+uniform sampler2D uGroundGlow;
+${cloudDiffuseGlsl}
+// Cubic B-spline over one mip level of the glow buffer, from four bilinear taps.
+vec3 glowLevel(vec2 uv, float lod) {
+  vec2 size = vec2(textureSize(uGroundGlow, int(lod)));
+  vec2 st = uv * size - 0.5;
+  vec2 i = floor(st);
+  vec2 f = st - i;
+  vec2 f2 = f * f;
+  vec2 f3 = f2 * f;
+  vec2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+  vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+  vec2 w3 = f3 / 6.0;
+  vec2 g0 = w0 + w1;
+  vec2 g1 = 1.0 - g0;
+  vec2 h0 = (i - 0.5 + w1 / g0) / size;
+  vec2 h1 = (i + 1.5 + w3 / g1) / size;
+  vec3 p = textureLod(uGroundGlow, vec2(h0.x, h0.y), lod).rgb * g0.x + textureLod(uGroundGlow, vec2(h1.x, h0.y), lod).rgb * g1.x;
+  vec3 q = textureLod(uGroundGlow, vec2(h0.x, h1.y), lod).rgb * g0.x + textureLod(uGroundGlow, vec2(h1.x, h1.y), lod).rgb * g1.x;
+  return p * g0.y + q * g1.y;
+}
+// Ground light blurred with a standard deviation of spreadPx screen pixels: the buffer has half the screen size,
+// and box mip plus B-spline at level L spread by about 1.3 * 2^L screen pixels.
+vec3 groundGlow(vec2 uv, float spreadPx) {
+  vec2 size = vec2(textureSize(uGroundGlow, 0));
+  float top = floor(log2(max(size.x, size.y)));
+  float lod = clamp(log2(max(spreadPx, 1.0) / 1.3), 0.0, top - 1.0);
+  float l0 = floor(lod);
+  return mix(glowLevel(uv, l0), glowLevel(uv, l0 + 1.0), lod - l0);
+}`,
+    )
+    // Opaque cloud keeps the early return only by day: at night the ground below still lights it. The volumetric
+    // clouds run below 50 km, so the ground in view lies within about 7 degrees of the camera's own sun elevation.
+    .replace(
+      b,
+      `  if (overlay.a == 1.0 && dot(normalize(vCameraPosition), sunDirection) > 0.2) {
+    outputColor = overlay;
+    return;
+  }`,
+    )
+  ;(effect as unknown as { setFragmentShader(s: string): void }).setFragmentShader(patched)
+  effect.uniforms.set('uGroundGlow', new Uniform(glow))
+}
+
 export interface AtmosphereQuality {
   clouds: CloudsQualityPreset | null
   cloudsResolutionScale: number
@@ -230,6 +365,7 @@ export class AtmosphereRig {
   private readonly autoExposure = new AutoExposurePass(this.exposure)
   private readonly toneMapping = new ToneMappingEffect({ mode: ToneMappingMode.AGX })
   private readonly smaa = new SMAAEffect({ preset: SMAAPreset.MEDIUM })
+  private readonly groundGlow = new GroundGlowPass()
   private passes: EffectPass[] = []
   private quality: AtmosphereQuality = { clouds: null, cloudsResolutionScale: 1, cloudsTemporalUpscale: true, multisampling: 0, smaa: true }
   private readonly onCloudsChange = (event: CloudsEffectChangeEvent): void => {
@@ -271,6 +407,7 @@ export class AtmosphereRig {
     })
     patchLogDepthViewZ(this.aerial, onError)
     patchVeilInscatter(this.aerial, shared, onError)
+    patchCloudGlow(this.aerial, this.groundGlow.target.texture, onError)
 
     this.composer = new EffectComposer(renderer, { frameBufferType: HalfFloatType, multisampling: 0 })
     this.composer.addPass(new RenderPass(scene, camera))
@@ -403,6 +540,7 @@ export class AtmosphereRig {
 
   private rebuildPasses(): void {
     this.composer.removePass(this.autoExposure)
+    this.composer.removePass(this.groundGlow)
     for (const p of this.passes) {
       this.composer.removePass(p)
       // EffectPass.dispose() would also dispose the effects, which are reused across rebuilds.
@@ -429,6 +567,7 @@ export class AtmosphereRig {
     // Dither the pass that writes the 8-bit canvas, after its sRGB encoding; dither in an earlier pass is lost
     // and the sun glint on the ocean shows its 8-bit steps as rings.
     this.passes[this.passes.length - 1]!.dithering = true
+    if (useClouds) this.composer.addPass(this.groundGlow)
     this.composer.addPass(atmospherePass)
     // Meters the HDR result of the atmosphere pass (clouds included) before exposure and tone mapping.
     this.composer.addPass(this.autoExposure)
@@ -516,6 +655,8 @@ export class AtmosphereRig {
     this.clouds?.dispose()
     this.smaa.dispose()
     this.composer.dispose()
+    // Not in the composer while the volumetric clouds are off.
+    this.groundGlow.dispose()
     this.generator.dispose()
     this.sky.geometry.dispose()
     this.sky.material.dispose()

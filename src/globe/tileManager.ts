@@ -15,7 +15,7 @@ import {
   type WebGLRenderTarget,
 } from 'three'
 import type { ImpactScar } from '../contracts'
-import { MercatorBaker } from './bake'
+import { bakedUvTransform, MercatorBaker } from './bake'
 import { DEG, ecefToGeodetic, geodeticToEcef, WGS84_B, type Geodetic } from './ellipsoid'
 import { MAX_SCARS, scarInfluenceRadius } from './scar'
 import {
@@ -482,7 +482,7 @@ export class TileManager {
 
     if (r.eox) t.eoxTex = makeTexture(r.eox, true, this.anisotropy)
     if (r.bm) t.bmTarget = this.baker.bake(t.bounds, r.bm.cover, r.bm.rows)
-    if (r.night) t.nightTarget = this.baker.bake(t.bounds, r.night.cover, r.night.rows)
+    if (r.night) t.nightTarget = this.baker.bake(t.bounds, r.night.cover, r.night.rows, true)
 
     const material = createTileMaterial(this.shared)
     const u = material.uniforms
@@ -505,7 +505,7 @@ export class TileManager {
     const bm = this.findSource(t, (a) => a.bmTarget?.texture ?? null)
     if (bm) {
       u.uBm.value = bm.tex
-      u.uBmST.value.set(bm.st[0], -bm.st[1], bm.st[2], 1 - bm.st[3])
+      u.uBmST.value.set(...bakedUvTransform([bm.st[0], -bm.st[1], bm.st[2], 1 - bm.st[3]]))
       u.uHasBm.value = 1
     } else {
       u.uBm.value = u.uEox.value
@@ -513,7 +513,7 @@ export class TileManager {
     const night = this.findSource(t, (a) => a.nightTarget?.texture ?? null)
     if (night) {
       u.uNight.value = night.tex
-      u.uNightST.value.set(night.st[0], -night.st[1], night.st[2], 1 - night.st[3])
+      u.uNightST.value.set(...bakedUvTransform([night.st[0], -night.st[1], night.st[2], 1 - night.st[3]]))
       u.uHasNight.value = 1
     } else {
       u.uNight.value = u.uEox.value

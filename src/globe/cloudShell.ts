@@ -4,7 +4,7 @@ import { CIRRUS_TAU_SCALE, CloudMapBaker, LOW_TAU_SCALE, needsRebake, sunDeclina
 import { createDetailNoiseTexture, DETAIL_PERIOD } from './cloudDetail'
 import { DEG, geodeticToEcef, WGS84_A, WGS84_B } from './ellipsoid'
 import { MAX_SCARS, RIM_FALLOFF_LIMIT } from './scar'
-import { bodyShadowGlsl, brunetonDefines, brunetonHeader, glowLightGlsl, resolveBruneton, scarGlsl, veilGlsl, type SharedTileUniforms } from './tileMaterial'
+import { bodyShadowGlsl, brunetonDefines, brunetonHeader, cloudDiffuseGlsl, glowLightGlsl, resolveBruneton, scarGlsl, veilGlsl, type SharedTileUniforms } from './tileMaterial'
 
 /** Height of the cloud shell above the ellipsoid. */
 export const CLOUD_SHELL_HEIGHT_M = 2500
@@ -48,6 +48,7 @@ uniform vec4 uGlowFire;
 ${veilGlsl}
 ${bodyShadowGlsl}
 ${scarGlsl}
+${cloudDiffuseGlsl}
 varying vec3 vWorld;
 
 float scarCloudCover(float h) {
@@ -154,7 +155,9 @@ void main() {
   vec3 color = colC + (1.0 - alphaC) * colL;
   float alpha = alphaC + (1.0 - alphaC) * alphaL;
   if (alpha * uOpacity * scarCover < 0.002) discard;
-  gl_FragColor = vec4(color, alpha) * (uOpacity * scarCover);
+  // Premultiplied: the alpha written is what hides the ground. At night the cloud passes part of the ground light
+  // on diffusely (unblurred here; the blur radius is a few pixels at orbital distance).
+  gl_FragColor = vec4(color, alpha - cloudDiffuseFromBelow(alpha, dot(up, sunDirection))) * (uOpacity * scarCover);
 }
 `)
 
